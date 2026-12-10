@@ -38,6 +38,24 @@ QUrl server_list_endpoint(QUrl url)
   return url;
 }
 
+QUrl masterserver_base(QUrl url)
+{
+  QString path = url.path();
+  while (path.size() > 1 && path.endsWith('/')) {
+    path.chop(1);
+  }
+  if (path.endsWith(QStringLiteral("/servers"))) {
+    path.chop(8);
+  }
+  if (path == QStringLiteral("/")) {
+    path.clear();
+  }
+  url.setPath(path);
+  url.setQuery(QString());
+  url.setFragment(QString());
+  return url;
+}
+
 bool parse_server_list_response(const QByteArray &data,
                                 QVector<server_type> &server_list)
 {
@@ -92,11 +110,11 @@ NetworkManager::NetworkManager(AOApplication *parent) : QObject(parent)
   stream = new QNetworkAccessManager(this);
   download = new QNetworkAccessManager(this);
   
-  QString master_config =
-      Options::getInstance().alternativeMasterserver();
-  if (!master_config.isEmpty() && QUrl(master_config).scheme().startsWith("http")) {
-    qInfo() << "using alternate master server" << master_config;
-    ms_baseurl = master_config;
+  QVector<server_list_source> sources =
+      Options::getInstance().serverListSources();
+  if (!sources.isEmpty()) {
+    ms_baseurl = masterserver_base(sources.first().url).toString();
+    qInfo() << "using primary server list for master requests" << ms_baseurl;
   }
 
   connect(heartbeat_timer, &QTimer::timeout, this, &NetworkManager::send_heartbeat);

@@ -71,16 +71,18 @@ Options::Options()
 #endif
 
   if (!QFile::exists(server_lists_file_path())) {
+    const QString legacy_master = config.value("master").toString();
     server_list_source source;
-    const QString master = alternativeMasterserver();
-    source.url = parse_server_list_url(master.isEmpty() ? DEFAULT_MS_BASEURL
-                                                        : master);
+    source.url = parse_server_list_url(
+        legacy_master.isEmpty() ? DEFAULT_MS_BASEURL : legacy_master);
     if (source.url.isValid()) {
       source.label =
-          master.isEmpty() ? QStringLiteral("Attorney Online")
-                           : QStringLiteral("Alternate Server List");
+          legacy_master.isEmpty() ? QStringLiteral("Attorney Online")
+                                  : QStringLiteral("Alternate Server List");
       QVector<server_list_source> defaults{source};
-      saveServerListSources(defaults);
+      if (saveServerListSources(defaults) && !legacy_master.isEmpty()) {
+        config.remove("master");
+      }
     }
   }
 }
@@ -596,16 +598,6 @@ bool Options::evidenceDoubleClickEdit() const
 void Options::setEvidenceDoubleClickEdit(bool value)
 {
   config.setValue("evidence_double_click", value);
-}
-
-QString Options::alternativeMasterserver() const
-{
-  return config.value("master", "").toString();
-}
-
-void Options::setAlternativeMasterserver(QString value)
-{
-  config.setValue("master", value);
 }
 
 QString Options::language() const

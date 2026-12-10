@@ -657,7 +657,6 @@ void AOOptionsDialog::setupUI()
   FROM_UI(QLineEdit, username_textbox)
   FROM_UI(QCheckBox, showname_cb)
   FROM_UI(QLineEdit, default_showname_textbox)
-  FROM_UI(QLineEdit, ms_textbox)
   FROM_UI(QCheckBox, discord_cb)
   FROM_UI(QComboBox, language_combobox)
   FROM_UI(QComboBox, scaling_combobox)
@@ -707,9 +706,6 @@ void AOOptionsDialog::setupUI()
   registerOption<QLineEdit, QString>("default_showname_textbox",
                                      &Options::shownameOnJoin,
                                      &Options::setShownameOnJoin);
-  registerOption<QLineEdit, QString>("ms_textbox",
-                                     &Options::alternativeMasterserver,
-                                     &Options::setAlternativeMasterserver);
   registerOption<QCheckBox, bool>("discord_cb", &Options::discordEnabled,
                                   &Options::setDiscordEnabled);
   registerOption<QComboBox, QString>("language_combobox", &Options::language,

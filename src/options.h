@@ -277,10 +277,6 @@ public:
   bool evidenceDoubleClickEdit() const;
   void setEvidenceDoubleClickEdit(bool value);
 
-  // Supplies an alternative masterserver URL
-  QString alternativeMasterserver() const;
-  void setAlternativeMasterserver(QString value);
-
   // Language the client loads on start.
   QString language() const;
   void setLanguage(QString value);
