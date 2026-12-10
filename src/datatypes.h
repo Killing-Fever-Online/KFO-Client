@@ -34,6 +34,11 @@ struct server_type {
   QStringList sources;
 };
 
+inline QString server_endpoint_key(const server_type &server)
+{
+  return server.ip.trimmed().toLower() + ':' + QString::number(server.port);
+}
+
 struct emote_type {
   QString comment;
   QString preanim;

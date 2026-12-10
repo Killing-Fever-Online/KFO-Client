@@ -94,11 +94,6 @@ struct ServerListFetchState {
   bool any_success = false;
   std::function<void()> callback;
 };
-
-QString server_identity(const server_type &server)
-{
-  return server.ip.trimmed().toLower() + ':' + QString::number(server.port);
-}
 } // namespace
 
 NetworkManager::NetworkManager(AOApplication *parent) : QObject(parent)
@@ -221,7 +216,7 @@ void NetworkManager::get_server_list(const std::function<void()> &cb)
                    source_index < state->results.size(); ++source_index) {
                 const QString &label = state->sources.at(source_index).label;
                 for (server_type server : state->results.at(source_index)) {
-                  const QString key = server_identity(server);
+                  const QString key = server_endpoint_key(server);
                   const auto it = index_by_key.constFind(key);
                   if (it == index_by_key.cend()) {
                     if (!server.sources.contains(label)) {

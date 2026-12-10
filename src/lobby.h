@@ -39,6 +39,8 @@ private:
 
   void list_favorites();
   void list_demos();
+  void update_server_pins();
+  void set_favorite_button_state(bool favorited);
   void get_motd();
   void check_for_updates();
   void reset_selection();
