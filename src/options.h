@@ -357,6 +357,10 @@ public:
   // Clears the configuration file. Essentially restoring it to default.
   void clearConfig();
 
+  // Loads the ordered list of public server list sources.
+  QVector<server_list_source> serverListSources();
+  bool saveServerListSources(const QVector<server_list_source> &sources);
+
   // Loads the favorite servers
   QVector<server_type> favorites();
   void setFavorites(QVector<server_type> value);

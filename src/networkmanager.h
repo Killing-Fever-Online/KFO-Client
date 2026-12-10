@@ -40,10 +40,10 @@ private:
 
   QTimer *heartbeat_timer;
 
-  const QString DEFAULT_MS_BASEURL = "http://servers.aceattorneyonline.com";
-  QString ms_baseurl = DEFAULT_MS_BASEURL;
-
   const int heartbeat_interval = 60 * 5 * 1000;
+
+  QString ms_baseurl = DEFAULT_MS_BASEURL;
+  quint64 server_list_request_id = 0;
 
   // Connection liveness. The probe is owned by NetworkManager so it survives
   // courtroom construction/destruction and always matches the live socket.
@@ -124,8 +124,6 @@ public slots:
 
   void send_heartbeat();
 private slots:
-  void ms_request_finished(QNetworkReply *reply,
-                           const std::function<void()> &cb);
   void image_reply_finished(QNetworkReply *reply);
   void save_folder(const QByteArray& folderData, const QString& pathUrl, const QString& localFolderPath_r);
   void send_liveness_probe();

@@ -1,6 +1,7 @@
 #include "lobby.h"
 
 #include "aoapplication.h"
+#include "aotextarea.h"
 #include "demoserver.h"
 #include "networkmanager.h"
 #include "widgets/add_server_dialog.h"
@@ -401,7 +402,11 @@ void Lobby::on_server_list_clicked(QTreeWidgetItem *p_item, int column)
 
   f_server = f_server_list.at(n_server);
 
-  set_server_description(f_server.desc);
+  QString description = f_server.desc;
+  if (!f_server.sources.isEmpty()) {
+    description += "\n\n" + tr("Listed in: %1").arg(f_server.sources.join(", "));
+  }
+  set_server_description(description);
 
   ui_server_description_text->moveCursor(QTextCursor::Start);
   ui_server_description_text->ensureCursorVisible();
@@ -552,12 +557,14 @@ void Lobby::onSettingsRequested()
   connect(&options, &AOOptionsDialog::reloadThemeRequest, this,
           &Lobby::onReloadThemeRequested);
   options.exec();
+  net_manager->get_server_list(std::bind(&Lobby::list_servers, this));
 }
 
 void Lobby::list_servers()
 {
   ui_serverlist_tree->setSortingEnabled(false);
   ui_serverlist_tree->clear();
+  last_index = -1;
 
   ui_serverlist_search->setText("");
 
@@ -743,12 +750,7 @@ void Lobby::set_player_count(int players_online, int max_players)
 void Lobby::set_server_description(const QString &server_description)
 {
   ui_server_description_text->clear();
-  QString result =
-      server_description.toHtmlEscaped()
-          .replace("\n", "<br>")
-          .replace(QRegularExpression("\\b(https?://\\S+\\.\\S+)\\b"),
-                   "<a href='\\1'>\\1</a>");
-  ui_server_description_text->insertHtml(result);
+  ui_server_description_text->insertHtml(AOTextArea::linkify(server_description));
 }
 
 Lobby::~Lobby() {}

@@ -132,6 +132,14 @@ private:
   QPushButton *ui_mount_clear_cache;
   QPushButton *ui_mount_open_folder;
 
+  // The server lists tab
+  QListWidget *ui_serverlists_list;
+  QPushButton *ui_serverlists_add;
+  QPushButton *ui_serverlists_edit;
+  QPushButton *ui_serverlists_remove;
+  QPushButton *ui_serverlists_up;
+  QPushButton *ui_serverlists_down;
+
   // The logging tab
   QCheckBox *ui_downwards_cb;
   QSpinBox *ui_length_spinbox;
@@ -173,6 +181,15 @@ private:
   QString mountDisplayText(const QString &entry) const;
   QString mountEntryPath(const QString &entry) const;
   bool mountEntryIsListed(const QString &entry) const;
+
+  void populateServerLists();
+  void saveServerLists();
+  void addServerList();
+  void editServerList();
+  void removeServerList();
+  void moveServerList(int offset);
+  void updateServerListButtons();
+  QListWidgetItem *currentServerListItem() const;
 
   QVector<OptionEntry> optionEntries;
 
