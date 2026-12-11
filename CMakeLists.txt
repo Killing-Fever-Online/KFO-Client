@@ -37,11 +37,11 @@ target_link_libraries(kfo-wire-tests PRIVATE aolib-cpp)
 add_test(NAME kfo-wire-tests COMMAND kfo-wire-tests)
 set_tests_properties(kfo-wire-tests PROPERTIES
   WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-# The vendored aolib suite loads its vectors relative to the working
-# directory; mirror them next to its build dir so ctest runs it unmodified
-# (ctest executes tests from the directory that registered them).
-file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/lib/aolib/conformance/vectors.json
-          ${CMAKE_CURRENT_SOURCE_DIR}/lib/aolib/conformance/lenient.json
+# The vendored aolib suite looks for a conformance/ directory relative to
+# its working directory; mirror it next to its build dir so ctest runs the
+# suite unmodified (ctest executes tests from the directory that
+# registered them).
+file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/lib/aolib/conformance
      DESTINATION ${CMAKE_BINARY_DIR}/lib/aolib/cpp)
 
 qt_add_executable(Attorney_Online
