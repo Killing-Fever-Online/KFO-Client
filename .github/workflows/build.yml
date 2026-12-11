@@ -129,19 +129,20 @@ jobs:
 
       - name: Install Windows Discord RPC
         if: matrix.platform == 'windows'
-        shell: bash
-        env:
-          ARCH: 64
+        shell: pwsh
         run: |
-          curl -L https://github.com/discordapp/discord-rpc/releases/download/v3.4.0/discord-rpc-win.zip -o discord_rpc.zip
-          unzip -o discord_rpc.zip
-          mkdir -p lib bin
+          curl.exe -L https://github.com/discordapp/discord-rpc/releases/download/v3.4.0/discord-rpc-win.zip -o discord_rpc.zip
+          Expand-Archive -Path discord_rpc.zip -DestinationPath . -Force
 
-          cp ./discord-rpc/win${ARCH}-dynamic/lib/discord-rpc.lib ./lib/
-          cp ./discord-rpc/win${ARCH}-dynamic/bin/discord-rpc.dll ./bin/
-          cp ./discord-rpc/win${ARCH}-dynamic/include/discord*.h ./lib/
+          New-Item -ItemType Directory -Force -Path lib, bin | Out-Null
 
-          test -f lib/discord_rpc.h
+          Copy-Item .\discord-rpc\win64-dynamic\lib\discord-rpc.lib .\lib\
+          Copy-Item .\discord-rpc\win64-dynamic\bin\discord-rpc.dll .\bin\
+          Copy-Item .\discord-rpc\win64-dynamic\include\discord*.h .\lib\
+
+          if (-not (Test-Path .\lib\discord_rpc.h)) {
+            throw "discord_rpc.h was not found after extracting discord-rpc-win.zip"
+          }
 
       - name: Install Linux BASS
         if: matrix.platform == 'linux'
@@ -172,32 +173,33 @@ jobs:
 
       - name: Install Windows BASS
         if: matrix.platform == 'windows'
-        shell: bash
-        env:
-          ARCH: /x64/
+        shell: pwsh
         run: |
-          mkdir -p lib bin
-          curl -sL http://www.un4seen.com/files/bass24.zip -o bass.zip
-          unzip -o -d bass bass.zip
-          cp ./bass/c/bass.h ./lib/
-          cp ./bass/c/${ARCH}bass.lib ./lib/
-          cp ./bass/${ARCH}bass.dll ./bin/
+          $ErrorActionPreference = 'Stop'
+          $arch = 'x64'
+          New-Item -ItemType Directory -Force -Path lib, bin, bass | Out-Null
 
-          curl -sL http://www.un4seen.com/files/bassmidi24.zip -o bassmidi.zip
-          unzip -o -d bass bassmidi.zip
-          cp ./bass/c/bassmidi.h ./lib/
-          cp ./bass/c/${ARCH}bassmidi.lib ./lib/
-          cp ./bass/${ARCH}bassmidi.dll ./bin/
+          curl.exe -sL http://www.un4seen.com/files/bass24.zip -o bass.zip
+          Expand-Archive -Path bass.zip -DestinationPath bass -Force
+          Copy-Item .\bass\c\bass.h .\lib\
+          Copy-Item ".\bass\c\$arch\bass.lib" .\lib\
+          Copy-Item ".\bass\$arch\bass.dll" .\bin\
 
-          curl -sL http://www.un4seen.com/files/bassopus24.zip -o bassopus.zip
-          unzip -o -d bass bassopus.zip
-          cp ./bass/c/bassopus.h ./lib/
-          cp ./bass/c/${ARCH}bassopus.lib ./lib/
-          cp ./bass/${ARCH}bassopus.dll ./bin/
+          curl.exe -sL http://www.un4seen.com/files/bassmidi24.zip -o bassmidi.zip
+          Expand-Archive -Path bassmidi.zip -DestinationPath bass -Force
+          Copy-Item .\bass\c\bassmidi.h .\lib\
+          Copy-Item ".\bass\c\$arch\bassmidi.lib" .\lib\
+          Copy-Item ".\bass\$arch\bassmidi.dll" .\bin\
 
-          test -f lib/bass.h
-          test -f lib/bassmidi.h
-          test -f lib/bassopus.h
+          curl.exe -sL http://www.un4seen.com/files/bassopus24.zip -o bassopus.zip
+          Expand-Archive -Path bassopus.zip -DestinationPath bass -Force
+          Copy-Item .\bass\c\bassopus.h .\lib\
+          Copy-Item ".\bass\c\$arch\bassopus.lib" .\lib\
+          Copy-Item ".\bass\$arch\bassopus.dll" .\bin\
+
+          if (-not (Test-Path .\lib\bass.h)) { throw "bass.h not found" }
+          if (-not (Test-Path .\lib\bassmidi.h)) { throw "bassmidi.h not found" }
+          if (-not (Test-Path .\lib\bassopus.h)) { throw "bassopus.h not found" }
 
       - name: Install macOS BASS
         if: matrix.platform == 'macos'

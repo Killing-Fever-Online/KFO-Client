@@ -1,16 +1,30 @@
 #include "aotextarea.h"
 
+#include <QRegularExpression>
+
+namespace {
+const QRegularExpression url_parser_regex(
+    QStringLiteral("\\b(https?://\\S+\\.\\S+)\\b"));
+}
+
 AOTextArea::AOTextArea(QWidget *p_parent, int p_log_length) : QTextBrowser(p_parent)
 {
   this->document()->setMaximumBlockCount(p_log_length);
 }
 
+QString AOTextArea::linkify(const QString &p_message)
+{
+  // Link before turning newlines into markup. Otherwise \S+ can consume the
+  // generated <br> and the next line becomes part of the link.
+  QString result = p_message.toHtmlEscaped();
+  result.replace(url_parser_regex, QStringLiteral("<a href=\"\\1\">\\1</a>"));
+  result.replace('\n', QStringLiteral("<br>"));
+  return result;
+}
+
 void AOTextArea::append_linked(QString p_message)
 {
-  QString result = p_message.toHtmlEscaped()
-                       .replace("\n", "<br>")
-                       .replace(url_parser_regex, "<a href='\\1'>\\1</a>");
-  this->insertHtml(result);
+  this->insertHtml(linkify(p_message));
 }
 
 void AOTextArea::append_chatmessage(QString p_name, QString p_message,
@@ -32,9 +46,7 @@ void AOTextArea::append_chatmessage(QString p_name, QString p_message,
     p_message += " ";
   }
 
-  QString result = p_message.toHtmlEscaped()
-                       .replace("\n", "<br>")
-                       .replace(url_parser_regex, "<a href='\\1'>\\1</a>");
+  QString result = linkify(p_message);
 
   if (!p_color.isEmpty()) {
     result = "<font color=" + p_color + ">" + result + "</font>";
@@ -57,8 +69,7 @@ void AOTextArea::append_error(QString p_message)
   this->append("");
 
   p_message += " ";
-  QString result = p_message.replace("\n", "<br>")
-                       .replace(url_parser_regex, "<a href='\\1'>\\1</a>");
+  QString result = linkify(p_message);
 
   this->insertHtml("<font color='red'>" + result + "</font>");
 

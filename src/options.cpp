@@ -8,6 +8,25 @@
 #include <QObject>
 #include <QRegularExpression>
 #include <QSize>
+#include <QTextStream>
+
+namespace {
+QString server_lists_file_path()
+{
+  return get_base_path() + "serverlists.txt";
+}
+
+QUrl parse_server_list_url(const QString &text)
+{
+  QUrl url = QUrl::fromUserInput(text.trimmed());
+  const QString scheme = url.scheme().toLower();
+  if (!url.isValid() || url.host().isEmpty() ||
+      (scheme != "http" && scheme != "https")) {
+    return {};
+  }
+  return url;
+}
+} // namespace
 
 void Options::migrateCallwords()
 {
@@ -50,6 +69,22 @@ Options::Options()
 #if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
   favorite.setIniCodec("UTF-8");
 #endif
+
+  if (!QFile::exists(server_lists_file_path())) {
+    const QString legacy_master = config.value("master").toString();
+    server_list_source source;
+    source.url = parse_server_list_url(
+        legacy_master.isEmpty() ? DEFAULT_MS_BASEURL : legacy_master);
+    if (source.url.isValid()) {
+      source.label =
+          legacy_master.isEmpty() ? QStringLiteral("Attorney Online")
+                                  : QStringLiteral("Alternate Server List");
+      QVector<server_list_source> defaults{source};
+      if (saveServerListSources(defaults) && !legacy_master.isEmpty()) {
+        config.remove("master");
+      }
+    }
+  }
 }
 
 /*! Migrate old configuration keys/values to a relevant format. */
@@ -565,16 +600,6 @@ void Options::setEvidenceDoubleClickEdit(bool value)
   config.setValue("evidence_double_click", value);
 }
 
-QString Options::alternativeMasterserver() const
-{
-  return config.value("master", "").toString();
-}
-
-void Options::setAlternativeMasterserver(QString value)
-{
-  config.setValue("master", value);
-}
-
 QString Options::language() const
 {
   return config.value("language", QLocale::system().name()).toString();
@@ -797,6 +822,82 @@ void Options::setFilteredWords_ReplacedCharacter(QString value)
 // ------------------------------ //
 
 void Options::clearConfig() { config.clear(); }
+
+QVector<server_list_source> Options::serverListSources()
+{
+  QVector<server_list_source> sources;
+
+  QFile file(server_lists_file_path());
+  if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+    return sources;
+  }
+
+  QTextStream in(&file);
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+  in.setCodec("UTF-8");
+#endif
+
+  while (!in.atEnd()) {
+    const QString line = in.readLine().trimmed();
+    if (line.isEmpty() || line.startsWith('#')) {
+      continue;
+    }
+
+    QString label;
+    QString url_text = line;
+    const int separator = line.indexOf('|');
+    if (separator >= 0) {
+      label = line.left(separator).trimmed();
+      url_text = line.mid(separator + 1).trimmed();
+    }
+
+    const QUrl url = parse_server_list_url(url_text);
+    if (!url.isValid()) {
+      qWarning().noquote() << "Skipping invalid server list entry:" << line;
+      continue;
+    }
+
+    if (label.isEmpty()) {
+      label = url.host();
+    }
+
+    server_list_source source;
+    source.label = label;
+    source.url = url;
+    sources.append(source);
+  }
+
+  return sources;
+}
+
+bool Options::saveServerListSources(
+    const QVector<server_list_source> &sources)
+{
+  QFile file(server_lists_file_path());
+  if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate |
+                 QIODevice::Text)) {
+    qWarning().noquote() << "Unable to write" << file.fileName();
+    return false;
+  }
+
+  QTextStream out(&file);
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+  out.setCodec("UTF-8");
+#endif
+
+  out << "# Server lists shown in the public server browser.\n"
+      << "# Lines are read top to bottom. The first list has priority when a\n"
+      << "# server advertises to more than one list.\n"
+      << "# Format: Display Name | https://example.com\n"
+      << "# A URL by itself is also accepted, that URL is used as display name.\n"
+      << "# Use one list entry per line.\n\n";
+
+  for (const server_list_source &source : sources) {
+    out << source.label << " | " << source.url.toString() << '\n';
+  }
+
+  return true;
+}
 
 QVector<server_type> Options::favorites()
 {

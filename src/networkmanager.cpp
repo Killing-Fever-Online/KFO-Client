@@ -6,12 +6,95 @@
 #include "options.h"
 
 #include <QAbstractSocket>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QNetworkReply>
 #include <QDesktopServices>
+#include <QObject>
 #include <QPushButton>
+
+#include <memory>
+#include <utility>
+
+namespace {
+QUrl server_list_endpoint(QUrl url)
+{
+  QString path = url.path();
+  while (path.size() > 1 && path.endsWith('/')) {
+    path.chop(1);
+  }
+  if (!path.endsWith(QStringLiteral("/servers"))) {
+    if (path.isEmpty()) {
+      path = '/';
+    }
+    else if (!path.endsWith('/')) {
+      path += '/';
+    }
+    path += QStringLiteral("servers");
+    url.setPath(path);
+  }
+  return url;
+}
+
+QUrl masterserver_base(QUrl url)
+{
+  QString path = url.path();
+  while (path.size() > 1 && path.endsWith('/')) {
+    path.chop(1);
+  }
+  if (path.endsWith(QStringLiteral("/servers"))) {
+    path.chop(8);
+  }
+  if (path == QStringLiteral("/")) {
+    path.clear();
+  }
+  url.setPath(path);
+  url.setQuery(QString());
+  url.setFragment(QString());
+  return url;
+}
+
+bool parse_server_list_response(const QByteArray &data,
+                                QVector<server_type> &server_list)
+{
+  server_list.clear();
+  const QJsonDocument json = QJsonDocument::fromJson(data);
+  if (!json.isArray()) {
+    qWarning() << "Invalid JSON server list response";
+    return false;
+  }
+
+  for (const auto &entryRef : json.array()) {
+    const auto entry = entryRef.toObject();
+    server_type server;
+    server.ip = entry["ip"].toString();
+    server.name = entry["name"].toString();
+    server.desc = entry["description"].toString(QObject::tr("No description provided."));
+    server.players = entry["players"].toInt(-1);
+    if (entry["ws_port"].isDouble()) {
+      server.socket_type = WEBSOCKETS;
+      server.port = entry["ws_port"].toInt();
+    } else {
+      server.socket_type = TCP;
+      server.port = entry["port"].toInt();
+    }
+    if (server.port != 0) {
+      server_list.append(server);
+    }
+  }
+  return true;
+}
+
+struct ServerListFetchState {
+  QVector<server_list_source> sources;
+  QVector<QVector<server_type>> results;
+  int remaining = 0;
+  bool any_success = false;
+  std::function<void()> callback;
+};
+} // namespace
 
 NetworkManager::NetworkManager(AOApplication *parent) : QObject(parent)
 {
@@ -22,11 +105,11 @@ NetworkManager::NetworkManager(AOApplication *parent) : QObject(parent)
   stream = new QNetworkAccessManager(this);
   download = new QNetworkAccessManager(this);
   
-  QString master_config =
-      Options::getInstance().alternativeMasterserver();
-  if (!master_config.isEmpty() && QUrl(master_config).scheme().startsWith("http")) {
-    qInfo() << "using alternate master server" << master_config;
-    ms_baseurl = master_config;
+  QVector<server_list_source> sources =
+      Options::getInstance().serverListSources();
+  if (!sources.isEmpty()) {
+    ms_baseurl = masterserver_base(sources.first().url).toString();
+    qInfo() << "using primary server list for master requests" << ms_baseurl;
   }
 
   connect(heartbeat_timer, &QTimer::timeout, this, &NetworkManager::send_heartbeat);
@@ -67,51 +150,95 @@ NetworkManager::NetworkManager(AOApplication *parent) : QObject(parent)
 
 void NetworkManager::get_server_list(const std::function<void()> &cb)
 {
-  QNetworkRequest req(QUrl(ms_baseurl + "/servers"));
-  req.setRawHeader("User-Agent", get_user_agent().toUtf8());
+  QVector<server_list_source> sources = Options::getInstance().serverListSources();
 
-  QNetworkReply *reply = http->get(req);
-  connect(reply, &QNetworkReply::finished,
-          this, std::bind(&NetworkManager::ms_request_finished, this, reply, cb));
-}
-
-void NetworkManager::ms_request_finished(QNetworkReply *reply,
-                                         const std::function<void()> &cb)
-{
-  QJsonDocument json = QJsonDocument::fromJson(reply->readAll());
-  if (json.isNull()) {
-    qCritical().noquote() << "Invalid JSON response from" << reply->url();
-    reply->deleteLater();
-    return;
-  }
-
-  qDebug().noquote() << "Got valid response from" << reply->url();
-
-  QVector<server_type> server_list;
-  const auto jsonEntries = json.array();
-  for (const auto &entryRef : jsonEntries) {
-    const auto entry = entryRef.toObject();
-    server_type server;
-    server.ip = entry["ip"].toString();
-    server.name = entry["name"].toString();
-    server.desc = entry["description"].toString(tr("No description provided."));
-    server.players = entry["players"].toInt(-1);
-    if (entry["ws_port"].isDouble()) {
-      server.socket_type = WEBSOCKETS;
-      server.port = entry["ws_port"].toInt();
-    } else {
-      server.socket_type = TCP;
-      server.port = entry["port"].toInt();
-    }
-    if (server.port != 0) {
-        server_list.append(server);
+  QVector<server_list_source> valid_sources;
+  for (const server_list_source &source : sources) {
+    if (source.url.isValid()) {
+      valid_sources.append(source);
     }
   }
-  ao_app->set_server_list(server_list);
+  if (valid_sources.isEmpty()) {
+    server_list_source fallback;
+    fallback.label = tr("Default");
+    fallback.url = QUrl(ms_baseurl);
+    valid_sources.append(fallback);
+  }
 
-  cb();
+  const quint64 request_id = ++server_list_request_id;
+  auto state = std::make_shared<ServerListFetchState>();
+  state->sources = valid_sources;
+  state->results.resize(valid_sources.size());
+  state->remaining = valid_sources.size();
+  state->callback = cb;
 
-  reply->deleteLater();
+  for (int i = 0; i < valid_sources.size(); ++i) {
+    const QUrl url = server_list_endpoint(valid_sources.at(i).url);
+    QNetworkRequest req(url);
+    req.setRawHeader("User-Agent", get_user_agent().toUtf8());
+
+    QNetworkReply *reply = http->get(req);
+    connect(reply, &QNetworkReply::finished, this,
+            [this, reply, state, i, request_id] {
+              const QByteArray data = reply->readAll();
+              if (reply->error() != QNetworkReply::NoError) {
+                qWarning().noquote()
+                    << "Server list" << state->sources.at(i).label
+                    << "failed:" << reply->errorString();
+              }
+              else {
+                qDebug().noquote() << "Got server list from" << reply->url();
+                QVector<server_type> parsed;
+                if (parse_server_list_response(data, parsed)) {
+                  state->results[i] = std::move(parsed);
+                  state->any_success = true;
+                }
+              }
+              reply->deleteLater();
+
+              if (--state->remaining > 0) {
+                return;
+              }
+              if (request_id != server_list_request_id) {
+                return;
+              }
+
+              if (!state->any_success) {
+                qWarning() << "No server lists could be fetched; keeping the "
+                              "existing list";
+                state->callback();
+                return;
+              }
+
+              QVector<server_type> merged;
+              QHash<QString, int> index_by_key;
+              for (int source_index = 0;
+                   source_index < state->results.size(); ++source_index) {
+                const QString &label = state->sources.at(source_index).label;
+                for (server_type server : state->results.at(source_index)) {
+                  const QString key = server_endpoint_key(server);
+                  const auto it = index_by_key.constFind(key);
+                  if (it == index_by_key.cend()) {
+                    if (!server.sources.contains(label)) {
+                      server.sources.append(label);
+                    }
+                    index_by_key.insert(key, merged.size());
+                    merged.append(server);
+                  }
+                  else {
+                    server_type &existing = merged[it.value()];
+                    if (!existing.sources.contains(label)) {
+                      existing.sources.append(label);
+                    }
+                    existing.players = qMax(existing.players, server.players);
+                  }
+                }
+              }
+
+              ao_app->set_server_list(merged);
+              state->callback();
+            });
+  }
 }
 
 void NetworkManager::send_heartbeat()

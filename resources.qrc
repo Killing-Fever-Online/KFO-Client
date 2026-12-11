@@ -58,5 +58,6 @@
         <file>resource/logo_kfo.png</file>
         <file>resource/logo_kfo.icns</file>
         <file>resource/ui/lobby_assets/players.svg</file>
+        <file>resource/favserver.png</file>
     </qresource>
 </RCC>

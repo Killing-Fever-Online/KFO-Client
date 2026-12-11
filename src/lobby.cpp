@@ -1,6 +1,7 @@
 #include "lobby.h"
 
 #include "aoapplication.h"
+#include "aotextarea.h"
 #include "demoserver.h"
 #include "networkmanager.h"
 #include "widgets/add_server_dialog.h"
@@ -11,6 +12,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
+#include <QSet>
 #include <QTreeWidget>
 #include <QVersionNumber>
 #include <QDesktopServices>
@@ -18,6 +20,50 @@
 
 #include <QUiLoader>
 #include <qheaderview.h>
+
+namespace {
+// Keeps favorite servers at the top of the public list regardless of the
+// column or direction the user sorts by.
+class ServerListItem : public QTreeWidgetItem {
+public:
+  using QTreeWidgetItem::QTreeWidgetItem;
+
+  bool operator<(const QTreeWidgetItem &other) const override
+  {
+    const bool pinned = data(0, Qt::UserRole).toBool();
+    const bool other_pinned = other.data(0, Qt::UserRole).toBool();
+    if (pinned != other_pinned) {
+      const bool ascending =
+          treeWidget() == nullptr ||
+          treeWidget()->header()->sortIndicatorOrder() ==
+              Qt::AscendingOrder;
+      return ascending ? pinned : !pinned;
+    }
+    return QTreeWidgetItem::operator<(other);
+  }
+};
+
+QSet<QString> favorite_server_keys()
+{
+  QSet<QString> keys;
+  for (const server_type &server : Options::getInstance().favorites()) {
+    keys.insert(server_endpoint_key(server));
+  }
+  return keys;
+}
+
+int favorite_index_for_server(const server_type &server)
+{
+  const QVector<server_type> favorites = Options::getInstance().favorites();
+  const QString key = server_endpoint_key(server);
+  for (int i = 0; i < favorites.size(); ++i) {
+    if (server_endpoint_key(favorites.at(i)) == key) {
+      return i;
+    }
+  }
+  return -1;
+}
+} // namespace
 
 #define FROM_UI(type, name)                                                    \
   ;                                                                            \
@@ -57,6 +103,7 @@ void Lobby::on_tab_changed(int index)
     ui_edit_favorite_button->setVisible(false);
     ui_direct_connect_button->setVisible(true);
     ui_load_demo_button->setVisible(false);
+    update_server_pins();
     reset_selection();
     break;
   case FAVORITES:
@@ -114,6 +161,7 @@ void Lobby::reset_selection()
   ui_edit_favorite_button->setEnabled(false);
   ui_remove_from_favorites_button->setEnabled(false);
   ui_connect_button->setEnabled(false);
+  set_favorite_button_state(false);
 }
 
 void Lobby::loadUI()
@@ -289,11 +337,24 @@ void Lobby::on_direct_connect_released()
 
 void Lobby::on_add_to_fav_released()
 {
-  int selection = get_selected_server();
-  if (selection > -1) {
-    Options::getInstance().addFavorite(ao_app->get_server_list().at(selection));
-    list_favorites();
+  const int selection = get_selected_server();
+  if (selection < 0 || selection >= ao_app->get_server_list().size()) {
+    return;
   }
+
+  const server_type server = ao_app->get_server_list().at(selection);
+  const int favorite_index = favorite_index_for_server(server);
+  if (favorite_index >= 0) {
+    Options::getInstance().removeFavorite(favorite_index);
+    set_favorite_button_state(false);
+  }
+  else {
+    Options::getInstance().addFavorite(server);
+    set_favorite_button_state(true);
+  }
+
+  list_favorites();
+  update_server_pins();
 }
 
 void Lobby::on_add_server_to_fave_released()
@@ -401,7 +462,13 @@ void Lobby::on_server_list_clicked(QTreeWidgetItem *p_item, int column)
 
   f_server = f_server_list.at(n_server);
 
-  set_server_description(f_server.desc);
+  set_favorite_button_state(favorite_index_for_server(f_server) >= 0);
+
+  QString description = f_server.desc;
+  if (!f_server.sources.isEmpty()) {
+    description = "(" + tr("Listed in: %1").arg(f_server.sources.join(", ")) + ")\n" + description;
+  }
+  set_server_description(description);
 
   ui_server_description_text->moveCursor(QTextCursor::Start);
   ui_server_description_text->ensureCursorVisible();
@@ -552,23 +619,27 @@ void Lobby::onSettingsRequested()
   connect(&options, &AOOptionsDialog::reloadThemeRequest, this,
           &Lobby::onReloadThemeRequested);
   options.exec();
+  net_manager->get_server_list(std::bind(&Lobby::list_servers, this));
 }
 
 void Lobby::list_servers()
 {
   ui_serverlist_tree->setSortingEnabled(false);
   ui_serverlist_tree->clear();
+  last_index = -1;
+  set_favorite_button_state(false);
 
   ui_serverlist_search->setText("");
 
   int i = 0;
   for (const server_type &i_server : std::as_const(ao_app->get_server_list())) {
-    QTreeWidgetItem *treeItem = new QTreeWidgetItem(ui_serverlist_tree);
+    QTreeWidgetItem *treeItem = new ServerListItem(ui_serverlist_tree);
     treeItem->setData(0, Qt::DisplayRole, i);
     treeItem->setText(1, i_server.name);
     treeItem->setData(2, Qt::DisplayRole, i_server.players);
     i++;
   }
+  update_server_pins();
   ui_serverlist_tree->setSortingEnabled(true);
   // sort by player count
   ui_serverlist_tree->sortItems(2, Qt::SortOrder::DescendingOrder);
@@ -578,6 +649,43 @@ void Lobby::list_servers()
   ui_serverlist_tree->header()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
   ui_serverlist_tree->header()->setSectionResizeMode(1, QHeaderView::Stretch);
   ui_serverlist_tree->header()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+}
+
+void Lobby::update_server_pins()
+{
+  const QSet<QString> favorite_keys = favorite_server_keys();
+  const QIcon pin_icon(":/resource/favserver.png");
+  const QVector<server_type> &server_list = ao_app->get_server_list();
+
+  for (int row = 0; row < ui_serverlist_tree->topLevelItemCount(); ++row) {
+    QTreeWidgetItem *item = ui_serverlist_tree->topLevelItem(row);
+    const int server_index = item->data(0, Qt::DisplayRole).toInt();
+    const bool pinned =
+        server_index >= 0 && server_index < server_list.size() &&
+        favorite_keys.contains(server_endpoint_key(server_list.at(server_index)));
+
+    item->setData(0, Qt::UserRole, pinned);
+    item->setIcon(1, pinned ? pin_icon : QIcon());
+    item->setToolTip(1, pinned ? tr("Favorite server") : QString());
+  }
+
+  if (ui_serverlist_tree->isSortingEnabled()) {
+    ui_serverlist_tree->sortItems(
+        ui_serverlist_tree->header()->sortIndicatorSection(),
+        ui_serverlist_tree->header()->sortIndicatorOrder());
+  }
+}
+
+void Lobby::set_favorite_button_state(bool favorited)
+{
+  ui_add_to_favorite_button->setText(
+      favorited ? tr("Remove From Favorites") : tr("Add To Favorites"));
+  ui_add_to_favorite_button->setIcon(
+      QIcon(favorited ? ":/resource/ui/lobby_assets/icon_minus.png"
+                      : ":/resource/ui/lobby_assets/icon_plus.png"));
+  ui_add_to_favorite_button->setToolTip(
+      favorited ? tr("Remove this server from favorites")
+                : tr("Add this server to favorites"));
 }
 
 void Lobby::list_favorites()
@@ -743,12 +851,7 @@ void Lobby::set_player_count(int players_online, int max_players)
 void Lobby::set_server_description(const QString &server_description)
 {
   ui_server_description_text->clear();
-  QString result =
-      server_description.toHtmlEscaped()
-          .replace("\n", "<br>")
-          .replace(QRegularExpression("\\b(https?://\\S+\\.\\S+)\\b"),
-                   "<a href='\\1'>\\1</a>");
-  ui_server_description_text->insertHtml(result);
+  ui_server_description_text->insertHtml(AOTextArea::linkify(server_description));
 }
 
 Lobby::~Lobby() {}

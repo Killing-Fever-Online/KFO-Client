@@ -15,6 +15,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QFormLayout>
 #include <QGroupBox>
 #include <QIcon>
 #include <QLabel>
@@ -59,6 +60,60 @@ QSize mountIconExtent(const QStyleOptionViewItem &option)
   extent.setWidth(qMax(extent.width(), kMountIconSize));
   extent.setHeight(qMax(extent.height(), kMountIconSize));
   return extent;
+}
+
+QUrl server_list_url_from_text(const QString &text)
+{
+  QUrl url = QUrl::fromUserInput(text.trimmed());
+  const QString scheme = url.scheme().toLower();
+  if (!url.isValid() || url.host().isEmpty() ||
+      (scheme != "http" && scheme != "https")) {
+    return {};
+  }
+  return url;
+}
+
+bool edit_server_list_entry(QWidget *parent, QString &label, QUrl &url)
+{
+  QDialog dialog(parent);
+  dialog.setWindowTitle(QObject::tr("Server List"));
+
+  auto *layout = new QFormLayout(&dialog);
+  auto *label_edit = new QLineEdit(&dialog);
+  auto *url_edit = new QLineEdit(&dialog);
+  url_edit->setPlaceholderText(QStringLiteral("https://example.com"));
+  label_edit->setText(label);
+  url_edit->setText(url.toString());
+
+  layout->addRow(QObject::tr("Display name:"), label_edit);
+  layout->addRow(QObject::tr("Server list URL:"), url_edit);
+
+  auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok |
+                                           QDialogButtonBox::Cancel,
+                                       &dialog);
+  layout->addRow(buttons);
+  QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog,
+                   &QDialog::accept);
+  QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog,
+                   &QDialog::reject);
+
+  while (dialog.exec() == QDialog::Accepted) {
+    const QUrl parsed = server_list_url_from_text(url_edit->text());
+    if (!parsed.isValid()) {
+      QMessageBox::warning(
+          parent, QObject::tr("Server List"),
+          QObject::tr("Enter a valid http or https server list URL."));
+      continue;
+    }
+
+    label = label_edit->text().trimmed();
+    if (label.isEmpty()) {
+      label = parsed.host();
+    }
+    url = parsed;
+    return true;
+  }
+  return false;
 }
 
 class MountItemDelegate : public QStyledItemDelegate {
@@ -602,7 +657,6 @@ void AOOptionsDialog::setupUI()
   FROM_UI(QLineEdit, username_textbox)
   FROM_UI(QCheckBox, showname_cb)
   FROM_UI(QLineEdit, default_showname_textbox)
-  FROM_UI(QLineEdit, ms_textbox)
   FROM_UI(QCheckBox, discord_cb)
   FROM_UI(QComboBox, language_combobox)
   FROM_UI(QComboBox, scaling_combobox)
@@ -652,9 +706,6 @@ void AOOptionsDialog::setupUI()
   registerOption<QLineEdit, QString>("default_showname_textbox",
                                      &Options::shownameOnJoin,
                                      &Options::setShownameOnJoin);
-  registerOption<QLineEdit, QString>("ms_textbox",
-                                     &Options::alternativeMasterserver,
-                                     &Options::setAlternativeMasterserver);
   registerOption<QCheckBox, bool>("discord_cb", &Options::discordEnabled,
                                   &Options::setDiscordEnabled);
   registerOption<QComboBox, QString>("language_combobox", &Options::language,
@@ -1013,6 +1064,34 @@ void AOOptionsDialog::setupUI()
     if (row <= 1) ui_mount_up->setEnabled(false);
     if (row >= ui_mount_list->count() - 1) ui_mount_down->setEnabled(false);
   });
+
+  // Server lists tab
+  FROM_UI(QListWidget, serverlists_list)
+  FROM_UI(QPushButton, serverlists_add)
+  FROM_UI(QPushButton, serverlists_edit)
+  FROM_UI(QPushButton, serverlists_remove)
+  FROM_UI(QPushButton, serverlists_up)
+  FROM_UI(QPushButton, serverlists_down)
+
+  connect(ui_serverlists_add, &QPushButton::clicked, this,
+          &AOOptionsDialog::addServerList);
+  connect(ui_serverlists_edit, &QPushButton::clicked, this,
+          &AOOptionsDialog::editServerList);
+  connect(ui_serverlists_remove, &QPushButton::clicked, this,
+          &AOOptionsDialog::removeServerList);
+  connect(ui_serverlists_up, &QPushButton::clicked, this,
+          [this] { moveServerList(-1); });
+  connect(ui_serverlists_down, &QPushButton::clicked, this,
+          [this] { moveServerList(1); });
+  connect(ui_serverlists_list, &QListWidget::itemDoubleClicked, this,
+          [this](QListWidgetItem *) { editServerList(); });
+  connect(ui_serverlists_list, &QListWidget::itemSelectionChanged, this,
+          &AOOptionsDialog::updateServerListButtons);
+
+  OptionEntry serverListsEntry;
+  serverListsEntry.load = [this] { populateServerLists(); };
+  serverListsEntry.save = [this] { saveServerLists(); };
+  optionEntries.append(serverListsEntry);
 
   // Logging tab
   FROM_UI(QCheckBox, downwards_cb)
@@ -1383,6 +1462,138 @@ void AOOptionsDialog::onMountsChanged()
   }
 
   emit ui_mount_list->itemSelectionChanged();
+}
+
+QListWidgetItem *AOOptionsDialog::currentServerListItem() const
+{
+  if (ui_serverlists_list == nullptr) {
+    return nullptr;
+  }
+  return ui_serverlists_list->currentItem();
+}
+
+void AOOptionsDialog::populateServerLists()
+{
+  if (ui_serverlists_list == nullptr) {
+    return;
+  }
+
+  ui_serverlists_list->clear();
+  const QVector<server_list_source> sources =
+      Options::getInstance().serverListSources();
+  for (const server_list_source &source : sources) {
+    auto *item = new QListWidgetItem(
+        QStringLiteral("%1 (%2)").arg(source.label, source.url.toString()));
+    item->setData(Qt::UserRole, source.label);
+    item->setData(Qt::UserRole + 1, source.url.toString());
+    item->setToolTip(source.url.toString());
+    ui_serverlists_list->addItem(item);
+  }
+  updateServerListButtons();
+}
+
+void AOOptionsDialog::saveServerLists()
+{
+  if (ui_serverlists_list == nullptr) {
+    return;
+  }
+
+  QVector<server_list_source> sources;
+  for (int i = 0; i < ui_serverlists_list->count(); ++i) {
+    const QListWidgetItem *item = ui_serverlists_list->item(i);
+    server_list_source source;
+    source.label = item->data(Qt::UserRole).toString();
+    source.url = QUrl(item->data(Qt::UserRole + 1).toString());
+    if (source.url.isValid()) {
+      sources.append(source);
+    }
+  }
+  Options::getInstance().saveServerListSources(sources);
+}
+
+void AOOptionsDialog::addServerList()
+{
+  QString label;
+  QUrl url;
+  if (!edit_server_list_entry(this, label, url)) {
+    return;
+  }
+
+  auto *item = new QListWidgetItem(
+      QStringLiteral("%1 (2)").arg(label, url.toString()));
+  item->setData(Qt::UserRole, label);
+  item->setData(Qt::UserRole + 1, url.toString());
+  item->setToolTip(url.toString());
+
+  const int row = ui_serverlists_list->currentRow();
+  ui_serverlists_list->insertItem(row < 0 ? ui_serverlists_list->count()
+                                          : row + 1,
+                                  item);
+  ui_serverlists_list->setCurrentItem(item);
+  updateServerListButtons();
+}
+
+void AOOptionsDialog::editServerList()
+{
+  QListWidgetItem *item = currentServerListItem();
+  if (item == nullptr) {
+    return;
+  }
+
+  QString label = item->data(Qt::UserRole).toString();
+  QUrl url(item->data(Qt::UserRole + 1).toString());
+  if (!edit_server_list_entry(this, label, url)) {
+    return;
+  }
+
+  item->setText(QStringLiteral("%1 (%2)").arg(label, url.toString()));
+  item->setData(Qt::UserRole, label);
+  item->setData(Qt::UserRole + 1, url.toString());
+  item->setToolTip(url.toString());
+}
+
+void AOOptionsDialog::removeServerList()
+{
+  QListWidgetItem *item = currentServerListItem();
+  if (item == nullptr) {
+    return;
+  }
+  delete ui_serverlists_list->takeItem(ui_serverlists_list->row(item));
+  updateServerListButtons();
+}
+
+void AOOptionsDialog::moveServerList(int offset)
+{
+  QListWidgetItem *item = currentServerListItem();
+  if (item == nullptr) {
+    return;
+  }
+
+  const int old_row = ui_serverlists_list->row(item);
+  const int new_row = old_row + offset;
+  if (new_row < 0 || new_row >= ui_serverlists_list->count()) {
+    return;
+  }
+
+  ui_serverlists_list->takeItem(old_row);
+  ui_serverlists_list->insertItem(new_row, item);
+  ui_serverlists_list->setCurrentItem(item);
+  updateServerListButtons();
+}
+
+void AOOptionsDialog::updateServerListButtons()
+{
+  if (ui_serverlists_list == nullptr) {
+    return;
+  }
+
+  const int row = ui_serverlists_list->currentRow();
+  const bool selected = row >= 0;
+  ui_serverlists_edit->setEnabled(selected);
+  ui_serverlists_remove->setEnabled(selected);
+  ui_serverlists_up->setEnabled(selected && row > 0);
+  ui_serverlists_down->setEnabled(
+      selected && row < ui_serverlists_list->count() - 1);
 }
 
 void AOOptionsDialog::onTimestampFormatEdited()
