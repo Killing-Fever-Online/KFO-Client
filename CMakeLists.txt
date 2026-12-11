@@ -18,6 +18,33 @@ find_package(QT NAMES Qt6 Core Gui MultimediaWidgets Network Widgets Concurrent 
 find_package(Qt6 REQUIRED COMPONENTS Core Gui MultimediaWidgets Network Widgets Concurrent WebSockets UiTools)
 find_package(LibArchive REQUIRED)
 
+# aolib-cpp: the AO2 protocol library (vendored submodule, see CUSTOM_PACKETS.md).
+add_subdirectory(lib/aolib/cpp)
+
+# ---------------------------------------------------------------------------
+# Wire tests (no Qt): pin the standard frames plus the KFO JSON/custom
+# behaviour so the AO spec cannot drift unnoticed.
+# ---------------------------------------------------------------------------
+enable_testing()
+add_executable(kfo-wire-tests
+  src/network/aolib_core.cpp
+  tests/wire_conformance.cpp
+)
+target_include_directories(kfo-wire-tests PRIVATE
+  src
+  ${CMAKE_CURRENT_SOURCE_DIR}/lib/aolib/cpp/third_party)
+target_link_libraries(kfo-wire-tests PRIVATE aolib-cpp)
+add_test(NAME kfo-wire-tests COMMAND kfo-wire-tests)
+set_tests_properties(kfo-wire-tests PROPERTIES
+  WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+# The vendored aolib suite looks for conformance/ and spec/ directories
+# relative to its working directory; mirror them next to its build dir so
+# ctest runs the suite unmodified (ctest executes tests from the directory
+# that registered them).
+file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/lib/aolib/conformance
+          ${CMAKE_CURRENT_SOURCE_DIR}/lib/aolib/spec
+     DESTINATION ${CMAKE_BINARY_DIR}/lib/aolib/cpp)
+
 qt_add_executable(Attorney_Online
   src/main.cpp
   src/aoapplication.h
@@ -35,7 +62,8 @@ qt_add_executable(Attorney_Online
   src/aoimage.h
   src/aolayer.h
   src/aomusicplayer.h
-  src/aopacket.h
+  src/network/aolib_core.h
+  src/network/ms_legacy.h
   src/aosfxplayer.h
   src/aotextarea.h
   src/aoutils.h
@@ -81,7 +109,7 @@ src/aoapplication.cpp
   src/aoimage.cpp
   src/aolayer.cpp
   src/aomusicplayer.cpp
-  src/aopacket.cpp
+  src/network/aolib_core.cpp
   src/aosfxplayer.cpp
   src/aotextarea.cpp
   src/aoutils.cpp
@@ -130,6 +158,7 @@ target_link_libraries(Attorney_Online PRIVATE
   Qt${QT_VERSION_MAJOR}::WebSockets
   Qt${QT_VERSION_MAJOR}::UiTools
   LibArchive::LibArchive
+  aolib-cpp
   bass
   bassopus
   bassmidi

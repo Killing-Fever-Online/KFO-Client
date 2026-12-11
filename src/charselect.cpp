@@ -241,12 +241,13 @@ void Courtroom::char_clicked(int n_char)
     qDebug() << "Found char.ini for" << char_name << "at" << char_ini_path;
   }
 
-  if (n_char != m_cid || n_char == -1) {
-    ao_app->send_server_packet(
-        new AOPacket("PW", {ui_char_password->text()}));
-    ao_app->send_server_packet(
-        new AOPacket("CC", {QString::number(ao_app->client_id),
-                            QString::number(n_char), get_hdid()}));
+    if (n_char != m_cid || n_char == -1) {
+  ao_app->send_custom("PW", {{"password", ui_char_password->text().toStdString()}});
+    aolib::CC cc;
+    cc.player_id = static_cast<int>(ao_app->client_id);
+    cc.char_id = n_char;
+    cc.char_password = get_hdid().toStdString();
+    ao_app->send_packet(cc);
   }
   if (n_char == m_cid || n_char == -1) {
     update_character(n_char);

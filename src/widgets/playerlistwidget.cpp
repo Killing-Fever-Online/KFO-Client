@@ -1,7 +1,7 @@
 #include "playerlistwidget.h"
 
 #include "aoapplication.h"
-#include "aopacket.h"
+#include "network/aolib_core.h"
 #include "courtroom.h"
 #include "moderation_functions.h"
 #include "options.h"
@@ -216,8 +216,10 @@ void PlayerListWidget::onCustomContextMenuRequested(const QPoint &pos)
           .replace("{desc}", player_data.desc);
       QAction *custom_command_action = menu->addAction(action_name);
       connect(custom_command_action, &QAction::triggered, this, [this, send_command] {
-        ao_app->send_server_packet(
-            new AOPacket("CT", {ao_app->w_courtroom->ooc_name, send_command}));
+        aolib::CTToServer ct;
+        ct.name = ao_app->w_courtroom->ooc_name.toStdString();
+        ct.message = send_command.toStdString();
+        ao_app->send_packet(ct);
       });
     }
   }
@@ -230,8 +232,10 @@ void PlayerListWidget::onCustomContextMenuRequested(const QPoint &pos)
     auto maybe_reason = call_moderator_support(name);
     if (maybe_reason.has_value())
     {
-      ao_app->send_server_packet(
-          new AOPacket("ZZ", {maybe_reason.value(), QString::number(id)}));
+      aolib::ZZToServer zz;
+      zz.reason = maybe_reason.value().toStdString();
+      zz.reported_player_id = id;
+      ao_app->send_packet(zz);
     }
   });
 

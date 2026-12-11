@@ -38,6 +38,7 @@ AOApplication::AOApplication(int &argc, char **argv) : QApplication(argc, argv)
   seed_base_if_missing();
 
   net_manager = new NetworkManager(this);
+  register_packet_handlers();
   connect(net_manager, &NetworkManager::connectionLost, this,
           &AOApplication::server_disconnected);
   connect(net_manager, &NetworkManager::packetSendFailed, this, [this] {
@@ -95,6 +96,23 @@ AOApplication::~AOApplication()
   destruct_courtroom();
   delete discord;
   qInstallMessageHandler(original_message_handler);
+}
+
+
+kfo::AoBridge &AOApplication::bridge()
+{
+  return net_manager->bridge();
+}
+
+void AOApplication::send_packet(const aolib::Outgoing &p)
+{
+  net_manager->bridge().send(p);
+}
+
+void AOApplication::send_custom(const std::string &header,
+                                const nlohmann::json &payload)
+{
+  net_manager->bridge().send_custom(header, payload);
 }
 
 void AOApplication::construct_lobby()
@@ -319,10 +337,13 @@ void AOApplication::server_disconnected(const QString &reason)
     {
       net_manager->join_to_server();
       const QString hdid = get_hdid();
-      send_server_packet(new AOPacket("RD"));
-      send_server_packet(new AOPacket("CC", {QString::number(client_id),
-                                              QString::number(w_courtroom->get_cid()),
-                                              hdid}));
+      aolib::RD rd;
+      send_packet(rd);
+      aolib::CC cc;
+      cc.player_id = static_cast<int>(client_id);
+      cc.char_id = w_courtroom->get_cid();
+      cc.char_password = hdid.toStdString();
+      send_packet(cc);
       call_notice(tr("Success reconnecting to server."), 0);
       return;
     }

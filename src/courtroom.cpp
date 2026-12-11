@@ -1,4 +1,5 @@
 #include "courtroom.h"
+#include "network/ms_legacy.h"
 #include "networkmanager.h"
 #include "options.h"
 
@@ -2232,7 +2233,7 @@ void Courtroom::on_chat_return_pressed()
   if (is_muted)
     return;
 
-  ao_app->send_server_packet(new AOPacket("TT", {"0", current_char}));
+        ao_app->send_custom("TT", {{"state", 0}, {"char_name", current_char.toStdString()}, {"emote", ""}});
 
   ui_ic_chat_message->blockSignals(true);
   QTimer::singleShot(Options::getInstance().chatRateLimit(), this,
@@ -2550,7 +2551,7 @@ void Courtroom::on_chat_return_pressed()
     packet_contents.append(ao_app->get_video_name(current_char, current_emote));
   }
 
-  ao_app->send_server_packet(new AOPacket("MS", packet_contents));
+  ao_app->send_packet(kfo::ms_from_legacy_contents(packet_contents));
 }
 
 void Courtroom::reset_ui()
@@ -5034,18 +5035,25 @@ void Courtroom::on_ooc_return_pressed()
       append_server_chatmessage(tr("CLIENT"),
                                 tr("Case made by %1.").arg(caseauth), "1");
     if (!casedoc.isEmpty()) {
-      ao_app->send_server_packet(new AOPacket("CT", {ooc_name, "/doc " + casedoc}));
+      aolib::CTToServer ct;
+    ct.name = ooc_name.toStdString();
+    ct.message = ("/doc " + casedoc).toStdString();
+    ao_app->send_packet(ct);
     }
     if (!casestatus.isEmpty()) {
-      ao_app->send_server_packet(new AOPacket("CT", {ooc_name, "/status " + casestatus}));
+      aolib::CTToServer ct;
+    ct.name = ooc_name.toStdString();
+    ct.message = ("/status " + casestatus).toStdString();
+    ao_app->send_packet(ct);
     }
     if (!cmdoc.isEmpty())
       append_server_chatmessage(
           "CLIENT", tr("Navigate to %1 for the CM doc.").arg(cmdoc), "1");
 
     for (int i = local_evidence_list.size() - 1; i >= 0; i--) {
-      ao_app->send_server_packet(
-          new AOPacket("DE", {QString::number(i)}));
+      aolib::DE de;
+      de.id = i;
+      ao_app->send_packet(de);
     }
 
     // sort the case_evidence numerically
@@ -5069,7 +5077,11 @@ void Courtroom::on_ooc_return_pressed()
       f_contents.append(
           casefile.value(evi + "/image", "UNKNOWN.png").value<QString>());
 
-      ao_app->send_server_packet(new AOPacket("PE", f_contents));
+      aolib::PE pe;
+  pe.name = f_contents.at(0).toStdString();
+  pe.description = f_contents.at(1).toStdString();
+  pe.image = f_contents.at(2).toStdString();
+  ao_app->send_packet(pe);
     }
 
     append_server_chatmessage(
@@ -5150,10 +5162,12 @@ void Courtroom::on_ooc_return_pressed()
   packet_contents.append(ooc_name);
   packet_contents.append(ooc_message);
 
-  AOPacket *f_packet = new AOPacket("CT", packet_contents);
-
-  if (server_ooc)
-    ao_app->send_server_packet(f_packet);
+  if (server_ooc) {
+    aolib::CTToServer ct;
+    ct.name = ooc_name.toStdString();
+    ct.message = ooc_message.toStdString();
+    ao_app->send_packet(ct);
+  }
 
   ui_ooc_chat_message->clear();
 
@@ -5924,7 +5938,14 @@ void Courtroom::on_music_list_double_clicked(QTreeWidgetItem *p_item,
     packet_contents.append(ui_ic_chat_name->text());
   if (ao_app->effects_supported)
     packet_contents.append(QString::number(music_flags));
-  ao_app->send_server_packet(new AOPacket("MC", packet_contents));
+  aolib::MCToServer mc;
+  mc.name = p_song.toStdString();
+  mc.char_id = m_cid;
+  mc.showname = ui_ic_chat_name->text().toStdString();
+  mc.effects = aolib::MusicEffects{(music_flags & FADE_IN) != 0,
+                                   (music_flags & FADE_OUT) != 0,
+                                   (music_flags & SYNC_POS) != 0};
+  ao_app->send_packet(mc);
 }
 
 void Courtroom::on_music_list_context_menu_requested(const QPoint &pos)
@@ -6059,7 +6080,14 @@ void Courtroom::music_stop(bool no_effects)
     else
       packet_contents.append(QString::number(music_flags));
   }
-  ao_app->send_server_packet(new AOPacket("MC", packet_contents));
+  aolib::MCToServer mc;
+  mc.name = fake_song.toStdString();
+  mc.char_id = m_cid;
+  mc.showname = ui_ic_chat_name->text().toStdString();
+  mc.effects = aolib::MusicEffects{(music_flags & FADE_IN) != 0,
+                                   (music_flags & FADE_OUT) != 0,
+                                   (music_flags & SYNC_POS) != 0};
+  ao_app->send_packet(mc);
 }
 
 void Courtroom::on_area_list_double_clicked(QTreeWidgetItem *p_item, int column)
@@ -6071,7 +6099,11 @@ void Courtroom::on_area_list_double_clicked(QTreeWidgetItem *p_item, int column)
   QStringList packet_contents;
   packet_contents.append(p_area);
   packet_contents.append(QString::number(m_cid));
-  ao_app->send_server_packet(new AOPacket("MC", packet_contents));
+  aolib::MCToServer mc;
+  mc.name = p_area.toStdString();
+  mc.char_id = m_cid;
+  mc.showname = ui_ic_chat_name->text().toStdString();
+  ao_app->send_packet(mc);
 }
 
 void Courtroom::on_hold_it_clicked()
@@ -6100,9 +6132,9 @@ void Courtroom::onTextChanged()
   if (!Options::getInstance().stopTypingIcon() && ao_app->typing_timer_supported) {
     if (text.isEmpty() && typingTimer->isActive()) {
         typingTimer->stop();
-        ao_app->send_server_packet(new AOPacket("TT", {"0", current_char, emotion_number}));
+        ao_app->send_custom("TT", {{"state", 0}, {"char_name", current_char.toStdString()}, {"emote", emotion_number.toStdString()}});
     } else if (!text.isEmpty() && !typingTimer->isActive()) {
-        ao_app->send_server_packet(new AOPacket("TT", {"1", current_char, emotion_number}));
+        ao_app->send_custom("TT", {{"state", 1}, {"char_name", current_char.toStdString()}, {"emote", emotion_number.toStdString()}});
         typingTimer->start();
     }
   }
@@ -6296,36 +6328,48 @@ void Courtroom::on_defense_minus_clicked()
 {
   int f_state = defense_bar_state - 1;
 
-  if (f_state >= 0)
-    ao_app->send_server_packet(
-        new AOPacket("HP", {"1", QString::number(f_state)}));
+  if (f_state >= 0) {
+    aolib::HPToServer hp;
+    hp.bar = aolib::PenaltyBar::defense;
+    hp.value = f_state;
+    ao_app->send_packet(hp);
+  }
 }
 
 void Courtroom::on_defense_plus_clicked()
 {
   int f_state = defense_bar_state + 1;
 
-  if (f_state <= 10)
-    ao_app->send_server_packet(
-        new AOPacket("HP", {"1", QString::number(f_state)}));
+  if (f_state <= 10) {
+    aolib::HPToServer hp;
+    hp.bar = aolib::PenaltyBar::defense;
+    hp.value = f_state;
+    ao_app->send_packet(hp);
+  }
 }
 
 void Courtroom::on_prosecution_minus_clicked()
 {
   int f_state = prosecution_bar_state - 1;
 
-  if (f_state >= 0)
-    ao_app->send_server_packet(
-        new AOPacket("HP", {"2", QString::number(f_state)}));
+  if (f_state >= 0) {
+    aolib::HPToServer hp;
+    hp.bar = aolib::PenaltyBar::prosecution;
+    hp.value = f_state;
+    ao_app->send_packet(hp);
+  }
 }
 
 void Courtroom::on_prosecution_plus_clicked()
 {
   int f_state = prosecution_bar_state + 1;
 
-  if (f_state <= 10)
-    ao_app->send_server_packet(
-        new AOPacket("HP", {"2", QString::number(f_state)}));
+  if (f_state <= 10) {
+    aolib::HPToServer hp;
+    hp.bar = aolib::PenaltyBar::prosecution;
+    hp.value = f_state;
+    ao_app->send_packet(hp);
+  }
 }
 
 void Courtroom::on_text_color_context_menu_requested(const QPoint &pos)
@@ -6366,7 +6410,7 @@ void Courtroom::search_download_file(QString action)
       content = QString::fromUtf8(file.readAll());
       file.close();
       if (content.startsWith("http")) {
-        ao_app->send_server_packet(new AOPacket("CU", {"1", action, current_char, content}));
+        ao_app->send_custom("CU", {{"authority", 1}, {"action", action.toInt()}, {"char_name", current_char.toStdString()}, {"link", content.toStdString()}});
       }
     } else {
         qDebug() << "Error opening file: " << file.errorString();
@@ -6507,7 +6551,9 @@ void Courtroom::on_witness_testimony_clicked()
   if (is_muted)
     return;
 
-  ao_app->send_server_packet(new AOPacket("RT", {"testimony1"}));
+  aolib::RTToServer rt;
+  rt.animation = aolib::RTAnimation::witness_testimony;
+  ao_app->send_packet(rt);
 
   ui_ic_chat_message->setFocus();
 }
@@ -6517,7 +6563,9 @@ void Courtroom::on_cross_examination_clicked()
   if (is_muted)
     return;
 
-  ao_app->send_server_packet(new AOPacket("RT", {"testimony2"}));
+  aolib::RTToServer rt;
+  rt.animation = aolib::RTAnimation::cross_examination;
+  ao_app->send_packet(rt);
 
   ui_ic_chat_message->setFocus();
 }
@@ -6527,7 +6575,9 @@ void Courtroom::on_not_guilty_clicked()
   if (is_muted)
     return;
 
-  ao_app->send_server_packet(new AOPacket("RT", {"judgeruling", "0"}));
+  aolib::RTToServer rt;
+  rt.animation = aolib::RTAnimation::not_guilty;
+  ao_app->send_packet(rt);
 
   ui_ic_chat_message->setFocus();
 }
@@ -6537,7 +6587,9 @@ void Courtroom::on_guilty_clicked()
   if (is_muted)
     return;
 
-  ao_app->send_server_packet(new AOPacket("RT", {"judgeruling", "1"}));
+  aolib::RTToServer rt;
+  rt.animation = aolib::RTAnimation::guilty;
+  ao_app->send_packet(rt);
 
   ui_ic_chat_message->setFocus();
 }
@@ -6632,13 +6684,14 @@ void Courtroom::on_call_mod_clicked()
       return;
     }
 
-    QStringList mod_reason;
-    mod_reason.append(text);
-
-    ao_app->send_server_packet(new AOPacket("ZZ", mod_reason));
+    aolib::ZZToServer zz;
+    zz.reason = text.toStdString();
+    zz.reported_player_id = -1;
+    ao_app->send_packet(zz);
   }
   else {
-    ao_app->send_server_packet(new AOPacket("ZZ"));
+    aolib::ZZToServer zz;
+    ao_app->send_packet(zz);
   }
 
   ui_ic_chat_message->setFocus();

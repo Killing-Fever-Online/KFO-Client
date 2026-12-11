@@ -61,8 +61,7 @@ void DemoServer::accept_connection()
     if (demo_data.head().startsWith("SC#"))
     {
       sc_packet = demo_data.dequeue();
-      AOPacket sc(sc_packet);
-      num_chars = sc.get_contents().length();
+      num_chars = sc_packet.split('#').size() - 2;
     }
     else
     {
@@ -111,28 +110,13 @@ void DemoServer::recv_data()
         }
         // Take the first arg as the command
         QString command = f_contents.takeFirst();
-        // The rest is contents of the packet
-        AOPacket *f_packet = new AOPacket(command, f_contents);
         // Ship it to the server!
-        handle_packet(f_packet);
+        handle_packet(command, f_contents);
     }
 }
 
-void DemoServer::handle_packet(AOPacket *p_packet)
+void DemoServer::handle_packet(const QString &header, const QStringList &contents)
 {
-    p_packet->net_decode();
-
-    // This code is literally a barebones AO server
-    // It is wise to do it this way, because I can
-    // avoid touching any of this disgusting shit
-    // related to hardcoding this stuff in.
-
-    // Also, at some point, I will make akashit
-    // into a shared library.
-
-    QString header = p_packet->get_header();
-    QStringList contents = p_packet->get_contents();
-
     if (header == "HI") {
         client_sock->write("ID#0#DEMOINTERNAL#0#%");
     }
@@ -285,7 +269,6 @@ void DemoServer::handle_packet(AOPacket *p_packet)
         }
     }
 
-    delete p_packet;
 }
 
 void DemoServer::load_demo(QString filename)

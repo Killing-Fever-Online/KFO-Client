@@ -14,7 +14,7 @@
 #include "aomusicplayer.h"
 #include "widgets/aooptionsdialog.h"
 #include "widgets/playerlistwidget.h"
-#include "aopacket.h"
+#include "network/aolib_core.h"
 #include "aosfxplayer.h"
 #include "aotextarea.h"
 #include "chatlogpiece.h"

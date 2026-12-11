@@ -126,6 +126,16 @@ NetworkManager::NetworkManager(AOApplication *parent) : QObject(parent)
   connect(liveness_deadline, &QTimer::timeout, this,
           &NetworkManager::on_liveness_deadline);
 
+  // aolib owns every wire frame from here on (see CUSTOM_PACKETS.md). The
+  // write hook goes through ship_server_packet for the connection guard.
+  bridge_ = std::make_unique<kfo::AoBridge>(
+      [this](std::string wire) {
+        ship_server_packet(QString::fromStdString(std::move(wire)));
+      },
+      [](std::string msg) {
+        qWarning().noquote() << QString::fromStdString(msg);
+      });
+
   // The AO handshake is complete once the server sends FL. Starting the
   // monitor there avoids probing before the connection is usable.
   connect(this, &NetworkManager::server_ready, this,
@@ -348,21 +358,7 @@ void NetworkManager::connect_to_server(server_type p_server)
     connect(socket, &QIODevice::readyRead, this, [this, socket] {
       if (socket != server_socket.tcp)
         return;
-      tcp_buffer += socket->readAll();
-      if (tcp_buffer.size() > kMaxTcpBufferBytes) {
-        qWarning() << "dropping oversized TCP buffer without packet terminator";
-        tcp_buffer.clear();
-        return;
-      }
-      // Decode only complete packets so a multi-byte UTF-8 character split
-      // across reads is not corrupted.
-      int terminator = tcp_buffer.indexOf('%');
-      while (terminator != -1) {
-        const QByteArray packet = tcp_buffer.left(terminator + 1);
-        tcp_buffer.remove(0, terminator + 1);
-        handle_server_packet(QString::fromUtf8(packet));
-        terminator = tcp_buffer.indexOf('%');
-      }
+      handle_inbound_bytes(socket->readAll().toStdString());
     });
     connect(socket, &QAbstractSocket::disconnected, this, [this, socket] {
       if (socket != server_socket.tcp)
@@ -449,7 +445,8 @@ void NetworkManager::join_to_server()
 
     // make sure to clear our subtheme so previously joined server doesn't affect it
     Options::getInstance().setServerSubTheme(QString());
-    ship_server_packet(AOPacket("askchaa").to_string());
+    aolib::askchaa ask;
+    bridge_->send(ask);
 }
 
 bool NetworkManager::is_connection_active() const
@@ -468,9 +465,7 @@ bool NetworkManager::is_connection_active() const
 void NetworkManager::reset_connection_state()
 {
   stop_liveness_monitor();
-  partial_packet = false;
-  temp_packet.clear();
-  tcp_buffer.clear();
+  recv_buffer_.clear();
   probe_outstanding = false;
   server_supports_check = false;
   last_inbound_wall_ms = 0;
@@ -516,8 +511,9 @@ void NetworkManager::probe_connection(bool force)
     // Still send CH so servers that use it as a keepalive (e.g. tsuserver3
     // forks) do not drop us, but do not arm a deadline until we have seen a
     // CHECK reply. The bundled demo server never implements CH.
-    ship_server_packet(
-        AOPacket("CH", {QString::number(character_id)}).to_string());
+    aolib::CH ch;
+    ch.char_id = character_id;
+    bridge_->send(ch);
     return;
   }
 
@@ -525,8 +521,9 @@ void NetworkManager::probe_connection(bool force)
   liveness_ping_timer.start();
   liveness_deadline->start(kProbeTimeoutMs);
 
-  ship_server_packet(
-      AOPacket("CH", {QString::number(character_id)}).to_string());
+  aolib::CH ch;
+  ch.char_id = character_id;
+  bridge_->send(ch);
 
   if (use_ws_ping) {
     server_socket.ws->ping(
@@ -568,9 +565,7 @@ void NetworkManager::on_transport_disconnected()
   stop_liveness_monitor();
   connected = false;
   established_connection = false;
-  partial_packet = false;
-  temp_packet.clear();
-  tcp_buffer.clear();
+  recv_buffer_.clear();
 
   if (active_connection_type == TCP && server_socket.tcp) {
     server_socket.tcp->deleteLater();
@@ -601,9 +596,7 @@ void NetworkManager::handle_connection_lost(const QString &reason)
   stop_liveness_monitor();
   connected = false;
   established_connection = false;
-  partial_packet = false;
-  temp_packet.clear();
-  tcp_buffer.clear();
+  recv_buffer_.clear();
 
   if (active_connection_type == TCP && server_socket.tcp) {
     QTcpSocket *socket = server_socket.tcp;
@@ -632,9 +625,7 @@ void NetworkManager::disconnect_from_server()
   stop_liveness_monitor();
   connected = false;
   established_connection = false;
-  partial_packet = false;
-  temp_packet.clear();
-  tcp_buffer.clear();
+  recv_buffer_.clear();
 
   switch (active_connection_type) {
   case TCP:
@@ -679,56 +670,30 @@ void NetworkManager::ship_server_packet(QString p_packet)
 
 void NetworkManager::handle_server_packet(const QString& p_data)
 {
-  last_inbound_wall_ms = QDateTime::currentMSecsSinceEpoch();
+  handle_inbound_bytes(p_data.toStdString());
+}
 
-  QString in_data = p_data;
-
-  if (!p_data.endsWith("%")) {
-    partial_packet = true;
-    temp_packet += in_data;
+void NetworkManager::handle_inbound_bytes(const std::string& bytes)
+{
+  recv_buffer_ += bytes;
+  if (recv_buffer_.size() > static_cast<std::size_t>(kMaxTcpBufferBytes)) {
+    qWarning() << "dropping oversized receive buffer without frame terminator";
+    recv_buffer_.clear();
     return;
   }
 
-  else {
-    if (partial_packet) {
-      in_data = temp_packet + in_data;
-      temp_packet = "";
-      partial_packet = false;
-    }
-  }
-#if QT_VERSION < QT_VERSION_CHECK(5, 14, 0)
-  const QStringList packet_list = in_data.split("%", QString::SkipEmptyParts);
-#else
-  const QStringList packet_list = in_data.split("%", Qt::SkipEmptyParts);
-#endif
-
-  for (const QString &packet : packet_list) {
-    QStringList f_contents;
-    // Packet should *always* end with #
-    if (packet.endsWith("#")) {
-      f_contents = packet.chopped(1).split("#");
-    }
-    // But, if it somehow doesn't, we should still be able to handle it
-    else {
-      f_contents = packet.split("#");
-    }
-    // Empty packets are suspicious!
-    if (f_contents.isEmpty()) {
-      qWarning() << "WARNING: Empty packet received from server, skipping...";
-      continue;
-    }
-    // Take the first arg as the command
-    QString command = f_contents.takeFirst();
+  for (const auto& frame : kfo::AoBridge::extract_frames(recv_buffer_)) {
+    last_inbound_wall_ms = QDateTime::currentMSecsSinceEpoch();
 
     // Liveness bookkeeping must happen before the packet is dispatched,
     // because the courtroom may not exist yet during the handshake.
-    if (command == "CHECK")
+    if (frame.rfind("CHECK", 0) == 0)
       on_check_received();
 
-    // The rest is contents of the packet
-    AOPacket *f_packet = new AOPacket(command, f_contents);
-    // Ship it to the server!
-    ao_app->server_packet_received(f_packet);
+    if (raw_frame_hook_)
+      raw_frame_hook_(frame);
+
+    bridge_->feed(frame);
   }
 }
 
