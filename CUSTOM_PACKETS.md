@@ -139,47 +139,94 @@ the walker rules cannot express, pass a `aolib::FantaForm` with hand-written
 in `register_kfo_packets()` are real examples. Keep this as the exception,
 not the rule: positional wire is the part that is easy to break.
 
-member that aolib fills with the keys the schema does not define:
+---
+
+## 3. From scratch: build a brand-new packet in five minutes
+
+The TT example above is real; here is the same recipe applied to a packet
+that does not exist yet, so you can watch every step. The goal: a **MOOD**
+packet that tells the other players in the area what mood you are in.
+
+**Step 1 — the schema.** Add the registration to `register_kfo_packets()`:
 
 ```cpp
-bridge.session().OnMS([](const aolib::MSToClient& m) {
-    if (m.extras.is_object() && m.extras.contains("third_charid")) {
-        int partner = m.extras["third_charid"].get<int>();
-        // ...show the partner...
-    }
+aolib::PacketOptions mood;
+mood.schema = nlohmann::ordered_json::parse(R"({
+    "type": "object",
+    "properties": {
+        "mood":  {"type": "string"},
+        "until": {"type": "integer", "default": 0}
+    },
+    "required": ["mood"]
+})");
+aolib::register_packet("MOOD", mood);
+```
+
+That is the entire wire definition: JSON fields `mood` (required) and
+`until` (defaults to `0` when omitted), plus the FantaCode form
+`MOOD#<mood>#<until>#%` derived by the walker.
+
+**Step 2 — receive it.** Add a handler in `src/packet_distribution.cpp`:
+
+```cpp
+bridge.session().on_custom("MOOD", [app](std::any p) {
+    const auto j = std::any_cast<nlohmann::json>(p);
+    app->show_mood(j.value("mood", ""), j.value("until", 0));
 });
 ```
 
-On the wire the extras are top-level keys next to the spec fields, and they
-are dropped automatically on FantaCode. Extras are **not type-checked** —
-validate them yourself.
+**Step 3 — send it.** From anywhere in the client, one call:
 
+```cpp
+bridge.session().send_custom("MOOD", {{"mood", "happy"}, {"until", 60}});
+```
+
+**Step 4 — what goes on the wire.** Both forms, from the same call:
+
+```
+MOOD#happy#60#%
+```
+
+```json
+{"$header":"MOOD","mood":"happy","until":60}
+```
+
+**Step 5 — done.** No changes to aolib, no changes to the spec, and
+FantaCode servers receive `MOOD#happy#60#%` exactly like JSON servers
+receive the JSON object. Add a test and you are finished.
 
 ---
 
-## 3. JSON-only packets (FantaCode peers never see them)
+## 4. JSON-only packets (FantaCode peers never see them)
 
-Register a header with **no schema** and it exists only on the JSON wire.
-`ackMS` is a real example — its whole registration is:
+When the packet should only ever exist on the JSON wire, register it with
+**no options at all** — fields are still allowed, they just have no
+FantaCode form. A **CHEER** packet with a count:
 
 ```cpp
-aolib::register_packet("ackMS");   // no options: JSON-only
+aolib::register_packet("CHEER");   // no options: JSON-only
 ```
 
-Sending it is the same call as always, but a FantaCode session cannot carry
-it — `send_custom` throws, so gate it on the peer's wire mode:
+Sending it is the same call as always, but a FantaCode session cannot
+carry it — `send_custom` throws, so gate it on the peer's wire mode:
 
 ```cpp
 if (bridge.session().json_mode())
-    bridge.session().send_custom("ackMS", {});
+    bridge.session().send_custom("CHEER", {{"count", 3}});
 ```
 
-On the JSON wire it appears as `{"$header":"ackMS"}`. A FantaCode peer never
-sees it, so there is zero chance of corrupting a positional frame.
+On the wire that is `{"$header":"CHEER","count":3}` — and nothing at all
+for a FantaCode peer, so there is zero chance of corrupting a positional
+frame. Use this form for data that only makes sense between KFO peers.
+
+> Note: `ackMS` is registered with an *empty schema* instead, which is
+> different: an empty schema still derives a FantaCode form (`ackMS#%`).
+> That is what you want when a packet may also appear on the Fanta wire,
+> even with no fields.
 
 ---
 
-## 4. Reading KFO fields the server sends on widened JSON
+## 5. Reading KFO fields the server sends on widened JSON
 
 Some KFO features extend a spec packet itself rather than adding a header.
 The server widens the **JSON** form and keeps FantaCode stock. Because the

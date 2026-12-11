@@ -1,3 +1,6 @@
 [submodule "bin/base/themes"]
 	path = bin/base/themes
 	url = https://github.com/AttorneyOnline/AO2-Themes.git
+[submodule "lib/aolib"]
+	path = lib/aolib
+	url = https://github.com/AO-Underground/aolib.git
