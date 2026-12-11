@@ -1,0 +1,56 @@
+#pragma once
+
+// Qt-free bridge between the socket layer and aolib-cpp. Everything that
+// touches the wire lives here (or in aolib itself) so it can be unit-tested
+// without Qt. The Qt side (NetworkManager) only feeds frames and writes
+// bytes.
+
+#include <functional>
+#include <string>
+#include <vector>
+
+#include "aolib/aolib.hpp"
+
+namespace kfo {
+
+class AoBridge {
+public:
+    // `write` ships one fully-framed wire string (Fanta `...#%` or a JSON
+    // object). `log` receives human-readable protocol errors.
+    explicit AoBridge(std::function<void(std::string)> write,
+                      std::function<void(std::string)> log = {});
+
+    aolib::ServerSession& session() { return session_; }
+    bool json_mode() const { return session_.json_mode(); }
+
+    // Feed one complete frame (Fanta or JSON). Widened KFO JSON for MS/PU/SC
+    // is decoded here — the spec's enum types are strict and cannot hold the
+    // widened values — and dispatched to the kfo hooks; everything else goes
+    // through the typed session.
+    void feed(const std::string& frame);
+
+    // Widened-JSON handlers. The typed struct holds every spec value; KFO-only
+    // values (custom positions, unbound colours, update types 4-7, name-only
+    // SC rows) arrive in `extras`.
+    void set_on_kfo_ms(std::function<void(const aolib::MSToClient&)> h) { on_kfo_ms_ = std::move(h); }
+    void set_on_kfo_pu(std::function<void(const aolib::PU&)> h) { on_kfo_pu_ = std::move(h); }
+    void set_on_kfo_sc(std::function<void(const aolib::SC&)> h) { on_kfo_sc_ = std::move(h); }
+
+    // Extract complete frames from a TCP byte buffer. Fanta frames end with
+    // '%', JSON frames end with a newline (aolib tolerates the trailing
+    // newline when decoding). Incomplete trailing data stays in `buffer`.
+    static std::vector<std::string> extract_frames(std::string& buffer);
+
+private:
+    aolib::ServerSession session_;
+    std::function<void(const aolib::MSToClient&)> on_kfo_ms_;
+    std::function<void(const aolib::PU&)> on_kfo_pu_;
+    std::function<void(const aolib::SC&)> on_kfo_sc_;
+};
+
+// Register every KFO-only header once at startup, before any session
+// receives. Mirrors server/network/packets.py in the KFO server so both
+// sides share the same wire shapes.
+void register_kfo_packets();
+
+}  // namespace kfo
