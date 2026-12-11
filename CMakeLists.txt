@@ -21,6 +21,26 @@ find_package(LibArchive REQUIRED)
 # aolib-cpp: the AO2 protocol library (vendored submodule, see CUSTOM_PACKETS.md).
 add_subdirectory(lib/aolib/cpp)
 
+# ---------------------------------------------------------------------------
+# Wire tests (no Qt): pin the standard frames plus the KFO JSON/custom
+# behaviour so the AO spec cannot drift unnoticed.
+# ---------------------------------------------------------------------------
+enable_testing()
+add_executable(kfo-wire-tests
+  src/network/aolib_core.cpp
+  tests/wire_conformance.cpp
+)
+target_include_directories(kfo-wire-tests PRIVATE
+  src
+  ${CMAKE_CURRENT_SOURCE_DIR}/lib/aolib/cpp/third_party)
+target_link_libraries(kfo-wire-tests PRIVATE aolib-cpp)
+add_test(NAME kfo-wire-tests COMMAND kfo-wire-tests)
+set_tests_properties(kfo-wire-tests PROPERTIES
+  WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+# aolib's own suite loads vectors.json relative to its source dir.
+set_tests_properties(aolib-tests PROPERTIES
+  WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/lib/aolib/cpp)
+
 qt_add_executable(Attorney_Online
   src/main.cpp
   src/aoapplication.h
