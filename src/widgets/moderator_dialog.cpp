@@ -121,9 +121,11 @@ void ModeratorDialog::onAcceptedClicked()
   }
   arglist.append(reason);
 
-  ao_app->send_packet(
-      aolib::MA{arglist.at(0).toInt(), arglist.at(1).toInt(),
-                arglist.at(2).toStdString()});
+  aolib::MA ma;
+  ma.player_id = arglist.at(0).toInt();
+  ma.duration_minutes = arglist.at(1).toInt();
+  ma.reason = arglist.at(2).toStdString();
+  ao_app->send_packet(ma);
 
   close();
 }

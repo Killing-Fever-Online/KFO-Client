@@ -337,9 +337,13 @@ void AOApplication::server_disconnected(const QString &reason)
     {
       net_manager->join_to_server();
       const QString hdid = get_hdid();
-      send_packet(aolib::RD{});
-      send_packet(aolib::CC{static_cast<int>(client_id), w_courtroom->get_cid(),
-                            hdid.toStdString()});
+      aolib::RD rd;
+      send_packet(rd);
+      aolib::CC cc;
+      cc.player_id = static_cast<int>(client_id);
+      cc.char_id = w_courtroom->get_cid();
+      cc.char_password = hdid.toStdString();
+      send_packet(cc);
       call_notice(tr("Success reconnecting to server."), 0);
       return;
     }

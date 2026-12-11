@@ -5035,18 +5035,25 @@ void Courtroom::on_ooc_return_pressed()
       append_server_chatmessage(tr("CLIENT"),
                                 tr("Case made by %1.").arg(caseauth), "1");
     if (!casedoc.isEmpty()) {
-      ao_app->send_packet(aolib::CTToServer{ooc_name.toStdString(), ("/doc " + casedoc).toStdString()});
+      aolib::CTToServer ct;
+    ct.name = ooc_name.toStdString();
+    ct.message = ("/doc " + casedoc).toStdString();
+    ao_app->send_packet(ct);
     }
     if (!casestatus.isEmpty()) {
-      ao_app->send_packet(aolib::CTToServer{ooc_name.toStdString(), ("/status " + casestatus).toStdString()});
+      aolib::CTToServer ct;
+    ct.name = ooc_name.toStdString();
+    ct.message = ("/status " + casestatus).toStdString();
+    ao_app->send_packet(ct);
     }
     if (!cmdoc.isEmpty())
       append_server_chatmessage(
           "CLIENT", tr("Navigate to %1 for the CM doc.").arg(cmdoc), "1");
 
     for (int i = local_evidence_list.size() - 1; i >= 0; i--) {
-      ao_app->send_packet(
-          aolib::DE{i});
+      aolib::DE de;
+      de.id = i;
+      ao_app->send_packet(de);
     }
 
     // sort the case_evidence numerically
@@ -5070,8 +5077,11 @@ void Courtroom::on_ooc_return_pressed()
       f_contents.append(
           casefile.value(evi + "/image", "UNKNOWN.png").value<QString>());
 
-      ao_app->send_packet(
-      aolib::PE{f_contents.at(0).toStdString(), f_contents.at(1).toStdString(), f_contents.at(2).toStdString()});
+      aolib::PE pe;
+  pe.name = f_contents.at(0).toStdString();
+  pe.description = f_contents.at(1).toStdString();
+  pe.image = f_contents.at(2).toStdString();
+  ao_app->send_packet(pe);
     }
 
     append_server_chatmessage(
@@ -5152,9 +5162,12 @@ void Courtroom::on_ooc_return_pressed()
   packet_contents.append(ooc_name);
   packet_contents.append(ooc_message);
 
-  if (server_ooc)
-    ao_app->send_packet(
-        aolib::CTToServer{ooc_name.toStdString(), ooc_message.toStdString()});
+  if (server_ooc) {
+    aolib::CTToServer ct;
+    ct.name = ooc_name.toStdString();
+    ct.message = ooc_message.toStdString();
+    ao_app->send_packet(ct);
+  }
 
   ui_ooc_chat_message->clear();
 
@@ -5925,12 +5938,16 @@ void Courtroom::on_music_list_double_clicked(QTreeWidgetItem *p_item,
     packet_contents.append(ui_ic_chat_name->text());
   if (ao_app->effects_supported)
     packet_contents.append(QString::number(music_flags));
-  ao_app->send_packet(aolib::MCToServer{
-      p_song.toStdString(), m_cid, ui_ic_chat_name->text().toStdString(), false,
-      aolib::MusicChannel::music,
-      aolib::MusicEffects{(music_flags & FADE_IN) != 0,
-                          (music_flags & FADE_OUT) != 0,
-                          (music_flags & SYNC_POS) != 0}});
+  aolib::MCToServer mc;
+  mc.name = p_song.toStdString();
+  mc.char_id = m_cid;
+  mc.showname = ui_ic_chat_name->text().toStdString();
+  mc.looping = false;
+  mc.channel = aolib::MusicChannel::music;
+  mc.effects = aolib::MusicEffects{(music_flags & FADE_IN) != 0,
+                                   (music_flags & FADE_OUT) != 0,
+                                   (music_flags & SYNC_POS) != 0};
+  ao_app->send_packet(mc);
 }
 
 void Courtroom::on_music_list_context_menu_requested(const QPoint &pos)
@@ -6065,12 +6082,16 @@ void Courtroom::music_stop(bool no_effects)
     else
       packet_contents.append(QString::number(music_flags));
   }
-  ao_app->send_packet(aolib::MCToServer{
-      fake_song.toStdString(), m_cid, ui_ic_chat_name->text().toStdString(), false,
-      aolib::MusicChannel::music,
-      aolib::MusicEffects{(music_flags & FADE_IN) != 0,
-                          (music_flags & FADE_OUT) != 0,
-                          (music_flags & SYNC_POS) != 0}});
+  aolib::MCToServer mc;
+  mc.name = fake_song.toStdString();
+  mc.char_id = m_cid;
+  mc.showname = ui_ic_chat_name->text().toStdString();
+  mc.looping = false;
+  mc.channel = aolib::MusicChannel::music;
+  mc.effects = aolib::MusicEffects{(music_flags & FADE_IN) != 0,
+                                   (music_flags & FADE_OUT) != 0,
+                                   (music_flags & SYNC_POS) != 0};
+  ao_app->send_packet(mc);
 }
 
 void Courtroom::on_area_list_double_clicked(QTreeWidgetItem *p_item, int column)
@@ -6082,9 +6103,13 @@ void Courtroom::on_area_list_double_clicked(QTreeWidgetItem *p_item, int column)
   QStringList packet_contents;
   packet_contents.append(p_area);
   packet_contents.append(QString::number(m_cid));
-  ao_app->send_packet(aolib::MCToServer{
-      p_area.toStdString(), m_cid, ui_ic_chat_name->text().toStdString(), false,
-      aolib::MusicChannel::music, aolib::MusicEffects{}});
+  aolib::MCToServer mc;
+  mc.name = p_area.toStdString();
+  mc.char_id = m_cid;
+  mc.showname = ui_ic_chat_name->text().toStdString();
+  mc.looping = false;
+  mc.channel = aolib::MusicChannel::music;
+  ao_app->send_packet(mc);
 }
 
 void Courtroom::on_hold_it_clicked()
@@ -6309,32 +6334,48 @@ void Courtroom::on_defense_minus_clicked()
 {
   int f_state = defense_bar_state - 1;
 
-  if (f_state >= 0)
-    ao_app->send_packet(aolib::HPToServer{aolib::PenaltyBar::defense, f_state});
+  if (f_state >= 0) {
+    aolib::HPToServer hp;
+    hp.bar = aolib::PenaltyBar::defense;
+    hp.value = f_state;
+    ao_app->send_packet(hp);
+  }
 }
 
 void Courtroom::on_defense_plus_clicked()
 {
   int f_state = defense_bar_state + 1;
 
-  if (f_state <= 10)
-    ao_app->send_packet(aolib::HPToServer{aolib::PenaltyBar::defense, f_state});
+  if (f_state <= 10) {
+    aolib::HPToServer hp;
+    hp.bar = aolib::PenaltyBar::defense;
+    hp.value = f_state;
+    ao_app->send_packet(hp);
+  }
 }
 
 void Courtroom::on_prosecution_minus_clicked()
 {
   int f_state = prosecution_bar_state - 1;
 
-  if (f_state >= 0)
-    ao_app->send_packet(aolib::HPToServer{aolib::PenaltyBar::prosecution, f_state});
+  if (f_state >= 0) {
+    aolib::HPToServer hp;
+    hp.bar = aolib::PenaltyBar::prosecution;
+    hp.value = f_state;
+    ao_app->send_packet(hp);
+  }
 }
 
 void Courtroom::on_prosecution_plus_clicked()
 {
   int f_state = prosecution_bar_state + 1;
 
-  if (f_state <= 10)
-    ao_app->send_packet(aolib::HPToServer{aolib::PenaltyBar::prosecution, f_state});
+  if (f_state <= 10) {
+    aolib::HPToServer hp;
+    hp.bar = aolib::PenaltyBar::prosecution;
+    hp.value = f_state;
+    ao_app->send_packet(hp);
+  }
 }
 
 void Courtroom::on_text_color_context_menu_requested(const QPoint &pos)
@@ -6516,7 +6557,9 @@ void Courtroom::on_witness_testimony_clicked()
   if (is_muted)
     return;
 
-  ao_app->send_packet(aolib::RTToServer{aolib::RTAnimation::witness_testimony, ""});
+  aolib::RTToServer rt;
+  rt.animation = aolib::RTAnimation::witness_testimony;
+  ao_app->send_packet(rt);
 
   ui_ic_chat_message->setFocus();
 }
@@ -6526,7 +6569,9 @@ void Courtroom::on_cross_examination_clicked()
   if (is_muted)
     return;
 
-  ao_app->send_packet(aolib::RTToServer{aolib::RTAnimation::cross_examination, ""});
+  aolib::RTToServer rt;
+  rt.animation = aolib::RTAnimation::cross_examination;
+  ao_app->send_packet(rt);
 
   ui_ic_chat_message->setFocus();
 }
@@ -6536,7 +6581,9 @@ void Courtroom::on_not_guilty_clicked()
   if (is_muted)
     return;
 
-  ao_app->send_packet(aolib::RTToServer{aolib::RTAnimation::not_guilty, ""});
+  aolib::RTToServer rt;
+  rt.animation = aolib::RTAnimation::not_guilty;
+  ao_app->send_packet(rt);
 
   ui_ic_chat_message->setFocus();
 }
@@ -6546,7 +6593,9 @@ void Courtroom::on_guilty_clicked()
   if (is_muted)
     return;
 
-  ao_app->send_packet(aolib::RTToServer{aolib::RTAnimation::guilty, ""});
+  aolib::RTToServer rt;
+  rt.animation = aolib::RTAnimation::guilty;
+  ao_app->send_packet(rt);
 
   ui_ic_chat_message->setFocus();
 }
@@ -6641,10 +6690,14 @@ void Courtroom::on_call_mod_clicked()
       return;
     }
 
-    ao_app->send_packet(aolib::ZZToServer{text.toStdString(), -1});
+    aolib::ZZToServer zz;
+    zz.reason = text.toStdString();
+    zz.reported_player_id = -1;
+    ao_app->send_packet(zz);
   }
   else {
-    ao_app->send_packet(aolib::ZZToServer{});
+    aolib::ZZToServer zz;
+    ao_app->send_packet(zz);
   }
 
   ui_ic_chat_message->setFocus();

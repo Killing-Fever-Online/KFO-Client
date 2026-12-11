@@ -445,7 +445,8 @@ void NetworkManager::join_to_server()
 
     // make sure to clear our subtheme so previously joined server doesn't affect it
     Options::getInstance().setServerSubTheme(QString());
-    bridge_->send(aolib::askchaa{});
+    aolib::askchaa ask;
+    bridge_->send(ask);
 }
 
 bool NetworkManager::is_connection_active() const
@@ -510,7 +511,9 @@ void NetworkManager::probe_connection(bool force)
     // Still send CH so servers that use it as a keepalive (e.g. tsuserver3
     // forks) do not drop us, but do not arm a deadline until we have seen a
     // CHECK reply. The bundled demo server never implements CH.
-    bridge_->send(aolib::CH{character_id});
+    aolib::CH ch;
+    ch.char_id = character_id;
+    bridge_->send(ch);
     return;
   }
 
@@ -518,7 +521,9 @@ void NetworkManager::probe_connection(bool force)
   liveness_ping_timer.start();
   liveness_deadline->start(kProbeTimeoutMs);
 
-  bridge_->send(aolib::CH{character_id});
+  aolib::CH ch;
+  ch.char_id = character_id;
+  bridge_->send(ch);
 
   if (use_ws_ping) {
     server_socket.ws->ping(
