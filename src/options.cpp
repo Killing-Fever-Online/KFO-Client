@@ -889,8 +889,7 @@ bool Options::saveServerListSources(
       << "# Lines are read top to bottom. The first list has priority when a\n"
       << "# server advertises to more than one list.\n"
       << "# Format: Display Name | https://example.com\n"
-      << "# A URL by itself is also accepted; the display name becomes the "
-         "host.\n"
+      << "# A URL by itself is also accepted, that URL is used as display name.\n"
       << "# Use one list entry per line.\n\n";
 
   for (const server_list_source &source : sources) {
