@@ -565,9 +565,7 @@ void NetworkManager::on_transport_disconnected()
   stop_liveness_monitor();
   connected = false;
   established_connection = false;
-  partial_packet = false;
-  temp_packet.clear();
-  tcp_buffer.clear();
+  recv_buffer_.clear();
 
   if (active_connection_type == TCP && server_socket.tcp) {
     server_socket.tcp->deleteLater();
@@ -598,9 +596,7 @@ void NetworkManager::handle_connection_lost(const QString &reason)
   stop_liveness_monitor();
   connected = false;
   established_connection = false;
-  partial_packet = false;
-  temp_packet.clear();
-  tcp_buffer.clear();
+  recv_buffer_.clear();
 
   if (active_connection_type == TCP && server_socket.tcp) {
     QTcpSocket *socket = server_socket.tcp;
@@ -629,9 +625,7 @@ void NetworkManager::disconnect_from_server()
   stop_liveness_monitor();
   connected = false;
   established_connection = false;
-  partial_packet = false;
-  temp_packet.clear();
-  tcp_buffer.clear();
+  recv_buffer_.clear();
 
   switch (active_connection_type) {
   case TCP:
