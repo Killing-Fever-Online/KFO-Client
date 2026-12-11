@@ -437,7 +437,7 @@ void Courtroom::on_evidence_clicked(int p_id)
   int f_real_id = p_id + max_evidence_on_page * current_evidence_page;
 
   if (f_real_id == local_evidence_list.size()) {
-    if (current_evidence_global)
+    if (current_evidence_global) {
       aolib::PE pe;
       pe.name = "<name>";
       pe.description = "<description>";
