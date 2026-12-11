@@ -269,7 +269,6 @@ void DemoServer::handle_packet(const QString &header, const QStringList &content
         }
     }
 
-    delete p_packet;
 }
 
 void DemoServer::load_demo(QString filename)

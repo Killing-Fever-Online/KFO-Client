@@ -115,42 +115,30 @@ inline aolib::MSToServer ms_from_legacy_contents(const QStringList &c)
         ms.paired_order = pair.at(1).toInt();
     }
   }
-  if (c.size() > OTHER_NAME)
-    ms.paired_name = get(OTHER_NAME).toStdString();
-  if (c.size() > OTHER_EMOTE)
-    ms.paired_emote = get(OTHER_EMOTE).toStdString();
-  if (c.size() > SELF_OFFSET) {
-    const QStringList off = get(SELF_OFFSET).split("&");
+  // The legacy c2s slot order diverges from the s2c CHAT_MESSAGE enum from
+  // here on: the client sends self offset, immediate, sfx flags, frames,
+  // additive, effect, triplex and video in slots 17..27.
+  if (c.size() > OTHER_NAME) {
+    const QStringList off = get(OTHER_NAME).split("&");
     ms.offset = aolib::Offset{off.at(0).toInt(),
                               off.size() > 1 ? off.at(1).toInt() : 0};
   }
-  if (c.size() > OTHER_OFFSET) {
-    const QStringList off = get(OTHER_OFFSET).split("&");
-    ms.paired_offset = aolib::Offset{off.at(0).toInt(),
-                                     off.size() > 1 ? off.at(1).toInt() : 0};
-  }
-  if (c.size() > OTHER_FLIP) {
-    try {
-      ms.paired_flip = aolib::flip_from_wire(to_int(OTHER_FLIP));
-    } catch (...) {
-    }
-  }
+  if (c.size() > OTHER_EMOTE)
+    ms.noninterrupting_preanim = to_int(OTHER_EMOTE) != 0;
+  if (c.size() > SELF_OFFSET)
+    ms.sfx_looping = to_int(SELF_OFFSET) != 0;
+  if (c.size() > OTHER_OFFSET)
+    ms.screenshake = to_int(OTHER_OFFSET) != 0;
+  if (c.size() > OTHER_FLIP)
+    ms.frames_shake = get(OTHER_FLIP).toStdString();
   if (c.size() > IMMEDIATE)
-    ms.noninterrupting_preanim = to_int(IMMEDIATE) != 0;
+    ms.frames_realization = get(IMMEDIATE).toStdString();
   if (c.size() > LOOPING_SFX)
-    ms.sfx_looping = to_int(LOOPING_SFX) != 0;
+    ms.frames_sfx = get(LOOPING_SFX).toStdString();
   if (c.size() > SCREENSHAKE)
-    ms.screenshake = to_int(SCREENSHAKE) != 0;
-  if (c.size() > FRAME_SCREENSHAKE)
-    ms.frames_shake = get(FRAME_SCREENSHAKE).toStdString();
-  if (c.size() > FRAME_REALIZATION)
-    ms.frames_realization = get(FRAME_REALIZATION).toStdString();
-  if (c.size() > FRAME_SFX)
-    ms.frames_sfx = get(FRAME_SFX).toStdString();
-  if (c.size() > ADDITIVE)
-    ms.additive = to_int(ADDITIVE) != 0;
-  if (c.size() > EFFECTS) {
-    const QStringList fx = get(EFFECTS).split("|");
+    ms.additive = to_int(SCREENSHAKE) != 0;
+  if (c.size() > FRAME_SCREENSHAKE) {
+    const QStringList fx = get(FRAME_SCREENSHAKE).split("|");
     if (!fx.at(0).isEmpty()) {
       ms.effect = aolib::Effect{
           fx.at(0).toStdString(),
@@ -159,13 +147,18 @@ inline aolib::MSToServer ms_from_legacy_contents(const QStringList &c)
       };
     }
   }
-  if (c.size() > THIRD_CHARID) {
-    const int third = to_int(THIRD_CHARID, -1);
-    if (third > -1)
+  if (c.size() > FRAME_REALIZATION) {
+    // Triplex entry: "<other charid>" or "<other charid>^<order>".
+    const QStringList third_parts = get(FRAME_REALIZATION).split("^");
+    const int third = third_parts.at(0).toInt();
+    if (third > -1) {
       extras["third_charid"] = third;
+      if (third_parts.size() > 1 && !third_parts.at(1).isEmpty())
+        extras["third_order"] = third_parts.at(1).toInt();
+    }
   }
-  if (c.size() > VIDEO) {
-    const QString video = get(VIDEO);
+  if (c.size() > FRAME_SFX) {
+    const QString video = get(FRAME_SFX);
     if (!video.isEmpty())
       extras["video"] = video.toStdString();
   }

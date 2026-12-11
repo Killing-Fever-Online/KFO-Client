@@ -5942,8 +5942,6 @@ void Courtroom::on_music_list_double_clicked(QTreeWidgetItem *p_item,
   mc.name = p_song.toStdString();
   mc.char_id = m_cid;
   mc.showname = ui_ic_chat_name->text().toStdString();
-  mc.looping = false;
-  mc.channel = aolib::MusicChannel::music;
   mc.effects = aolib::MusicEffects{(music_flags & FADE_IN) != 0,
                                    (music_flags & FADE_OUT) != 0,
                                    (music_flags & SYNC_POS) != 0};
@@ -6086,8 +6084,6 @@ void Courtroom::music_stop(bool no_effects)
   mc.name = fake_song.toStdString();
   mc.char_id = m_cid;
   mc.showname = ui_ic_chat_name->text().toStdString();
-  mc.looping = false;
-  mc.channel = aolib::MusicChannel::music;
   mc.effects = aolib::MusicEffects{(music_flags & FADE_IN) != 0,
                                    (music_flags & FADE_OUT) != 0,
                                    (music_flags & SYNC_POS) != 0};
@@ -6107,8 +6103,6 @@ void Courtroom::on_area_list_double_clicked(QTreeWidgetItem *p_item, int column)
   mc.name = p_area.toStdString();
   mc.char_id = m_cid;
   mc.showname = ui_ic_chat_name->text().toStdString();
-  mc.looping = false;
-  mc.channel = aolib::MusicChannel::music;
   ao_app->send_packet(mc);
 }
 
