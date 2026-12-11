@@ -278,6 +278,9 @@ void register_kfo_packets() {
     aolib::register_packet("ackMS", with_schema(R"({"type":"object"})"));
     aolib::register_packet("joined_area", with_schema(R"({"type":"object"})"));
 
+    // PW is a fan extension, not in the spec; vanilla servers ignore it.
+    reg("PW", R"({"type":"object","properties":{"password":{"type":"string"}},"required":["password"]})");
+
     // CU: authority/action with an optional name/link tail that the schema
     // walker cannot express positionally.
     aolib::PacketOptions cu = with_schema(

@@ -23,6 +23,14 @@ public:
     aolib::ServerSession& session() { return session_; }
     bool json_mode() const { return session_.json_mode(); }
 
+    // Send a typed spec packet (encoded for the session's wire mode).
+    void send(const aolib::Outgoing& p) { session_.core()->send(p); }
+
+    // Send a registered custom packet (encoded for the session's wire mode).
+    void send_custom(const std::string& header, const nlohmann::json& payload) {
+        session_.send_custom(header, payload);
+    }
+
     // Feed one complete frame (Fanta or JSON). Widened KFO JSON for MS/PU/SC
     // is decoded here — the spec's enum types are strict and cannot hold the
     // widened values — and dispatched to the kfo hooks; everything else goes
