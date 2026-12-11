@@ -1520,7 +1520,7 @@ void AOOptionsDialog::addServerList()
   }
 
   auto *item = new QListWidgetItem(
-      QStringLiteral("%1 — %2").arg(label, url.toString()));
+      QStringLiteral("%1 (2)").arg(label, url.toString()));
   item->setData(Qt::UserRole, label);
   item->setData(Qt::UserRole + 1, url.toString());
   item->setToolTip(url.toString());
@@ -1546,7 +1546,7 @@ void AOOptionsDialog::editServerList()
     return;
   }
 
-  item->setText(QStringLiteral("%1 — %2").arg(label, url.toString()));
+  item->setText(QStringLiteral("%1 (%2)").arg(label, url.toString()));
   item->setData(Qt::UserRole, label);
   item->setData(Qt::UserRole + 1, url.toString());
   item->setToolTip(url.toString());
