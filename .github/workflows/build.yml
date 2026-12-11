@@ -58,7 +58,7 @@ jobs:
         if: matrix.platform == 'windows'
         uses: microsoft/setup-msbuild@v2
 
-      - uses: jurplel/install-qt-action@v4
+      - uses: jurplel/install-qt-action@v4.5.0
         id: qt
         with:
           version: ${{ matrix.version }}
