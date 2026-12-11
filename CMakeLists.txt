@@ -58,7 +58,8 @@ qt_add_executable(Attorney_Online
   src/aoimage.h
   src/aolayer.h
   src/aomusicplayer.h
-  src/aopacket.h
+  src/network/aolib_core.h
+  src/network/ms_legacy.h
   src/aosfxplayer.h
   src/aotextarea.h
   src/aoutils.h
@@ -104,7 +105,7 @@ src/aoapplication.cpp
   src/aoimage.cpp
   src/aolayer.cpp
   src/aomusicplayer.cpp
-  src/aopacket.cpp
+  src/network/aolib_core.cpp
   src/aosfxplayer.cpp
   src/aotextarea.cpp
   src/aoutils.cpp

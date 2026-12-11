@@ -121,7 +121,9 @@ void ModeratorDialog::onAcceptedClicked()
   }
   arglist.append(reason);
 
-  ao_app->send_server_packet(new AOPacket("MA", arglist));
+  ao_app->send_packet(
+      aolib::MA{arglist.at(0).toInt(), arglist.at(1).toInt(),
+                arglist.at(2).toStdString()});
 
   close();
 }

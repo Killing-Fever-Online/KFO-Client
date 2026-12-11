@@ -438,8 +438,8 @@ void Courtroom::on_evidence_clicked(int p_id)
 
   if (f_real_id == local_evidence_list.size()) {
     if (current_evidence_global)
-      ao_app->send_server_packet(
-          new AOPacket("PE", {"<name>", "<description>", "empty.png"}));
+      ao_app->send_packet(
+          aolib::PE{"<name>", "<description>", "empty.png"});
     else {
       evi_type f_evi;
       f_evi.name = "<name>";
@@ -574,8 +574,8 @@ void Courtroom::on_evidence_delete_clicked()
 {
   evidence_close();
   if (current_evidence_global)
-    ao_app->send_server_packet(
-        new AOPacket("DE", {QString::number(current_evidence)}));
+    ao_app->send_packet(
+        aolib::DE{current_evidence});
   else {
     local_evidence_list.remove(current_evidence);
     private_evidence_list = local_evidence_list;
@@ -638,7 +638,9 @@ void Courtroom::on_evidence_ok_clicked()
       f_contents.append(ui_evidence_description->toPlainText());
       f_contents.append(ui_evidence_image_name->text());
 
-      ao_app->send_server_packet(new AOPacket("EE", f_contents));
+      ao_app->send_packet(
+          aolib::EE{f_contents.at(0).toInt(), f_contents.at(1).toStdString(),
+                    f_contents.at(2).toStdString(), f_contents.at(3).toStdString()});
     }
     else {
       f_evi.name = ui_evidence_name->text();
@@ -678,7 +680,9 @@ void Courtroom::on_evidence_transfer_clicked()
     f_contents.append(f_evi.image);
 
     name = f_evi.name;
-    ao_app->send_server_packet(new AOPacket("PE", f_contents));
+    ao_app->send_packet(
+        aolib::PE{f_contents.at(0).toStdString(), f_contents.at(1).toStdString(),
+                  f_contents.at(2).toStdString()});
   }
   else // Transfer global evidence to private
   {
