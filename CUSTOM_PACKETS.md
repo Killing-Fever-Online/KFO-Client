@@ -28,9 +28,17 @@ Where the pieces live:
 - `src/packet_distribution.cpp` — typed handlers that turn packets into UI.
 - `lib/aolib` — the aolib git submodule (aolib-cpp).
 
+**How to read the labels.** Every path below is tagged with its wire reach:
+
+- **JSON-only (recommended)** — the packet exists only on the JSON wire.
+  KFO peers see it; FantaCode peers never do, so the classic wire cannot be
+  affected. This is the recommended path for new KFO features.
+- **Fanta + JSON** — the packet exists on both wires. Use this only when
+  the packet must also reach servers or clients that only speak FantaCode.
+
 ---
 
-## 1. Add fields to an existing packet (the quick path)
+## 1. Add fields to an existing packet (the quick path) — **JSON-only (recommended)**
 
 If your data belongs on a packet that already exists, do **not** add a slot
 to its FantaCode form — put it in `extras`. It is JSON-only: KFO peers see
@@ -58,7 +66,7 @@ Reading them back on receive — every packet struct carries an `extras`
 
 ---
 
-## 2. Register a custom packet (a brand-new header) — the worked example
+## 2. Register a custom packet (a brand-new header) — the worked example — **Fanta + JSON**
 
 The **TT** packet (the typing indicator) is a real KFO packet that follows
 this exact recipe end to end. You can copy it for any new header.
@@ -141,7 +149,7 @@ not the rule: positional wire is the part that is easy to break.
 
 ---
 
-## 3. From scratch: build a brand-new packet in five minutes
+## 3. From scratch: build a brand-new packet in five minutes — **Fanta + JSON**
 
 The TT example above is real; here is the same recipe applied to a packet
 that does not exist yet, so you can watch every step. The goal: a **MOOD**
@@ -195,38 +203,61 @@ MOOD#happy#60#%
 FantaCode servers receive `MOOD#happy#60#%` exactly like JSON servers
 receive the JSON object. Add a test and you are finished.
 
+Want the packet to be **JSON-only** instead (never reach FantaCode peers)?
+That is the CHEER example in the next section.
+
 ---
 
-## 4. JSON-only packets (FantaCode peers never see them)
+## 4. JSON-only packets — **JSON-only (recommended)**
 
 When the packet should only ever exist on the JSON wire, register it with
-**no options at all** — fields are still allowed, they just have no
-FantaCode form. A **CHEER** packet with a count:
+**no options at all**. Here is the full recipe for a **CHEER** packet —
+a purely JSON-only custom packet with a field.
+
+**Step 1 — register it (no options):**
 
 ```cpp
 aolib::register_packet("CHEER");   // no options: JSON-only
 ```
 
-Sending it is the same call as always, but a FantaCode session cannot
-carry it — `send_custom` throws, so gate it on the peer's wire mode:
+That one line is the whole definition. No FantaCode form exists, so this
+packet can never corrupt a positional frame on the classic wire.
+
+**Step 2 — receive it.** The handler works exactly like any other custom
+packet (see the TT example):
+
+```cpp
+bridge.session().on_custom("CHEER", [app](std::any p) {
+    const auto j = std::any_cast<nlohmann::json>(p);
+    app->applaud(j.value("count", 0));   // your UI code
+});
+```
+
+**Step 3 — send it.** Gate on the peer's wire mode, because a FantaCode
+session cannot carry a JSON-only packet — `send_custom` throws if you try:
 
 ```cpp
 if (bridge.session().json_mode())
     bridge.session().send_custom("CHEER", {{"count", 3}});
 ```
 
-On the wire that is `{"$header":"CHEER","count":3}` — and nothing at all
-for a FantaCode peer, so there is zero chance of corrupting a positional
-frame. Use this form for data that only makes sense between KFO peers.
+**Step 4 — what goes on the wire.** JSON only:
+
+```json
+{"$header":"CHEER","count":3}
+```
+
+FantaCode peers never see the packet at all. The fields are **not
+validated** (there is no schema), so check them yourself in the receiver.
 
 > Note: `ackMS` is registered with an *empty schema* instead, which is
 > different: an empty schema still derives a FantaCode form (`ackMS#%`).
-> That is what you want when a packet may also appear on the Fanta wire,
-> even with no fields.
+> Use that when a packet may also appear on the Fanta wire, even with no
+> fields.
 
 ---
 
-## 5. Reading KFO fields the server sends on widened JSON
+## 5. Reading KFO fields the server sends on widened JSON — **JSON-only (recommended)**
 
 Some KFO features extend a spec packet itself rather than adding a header.
 The server widens the **JSON** form and keeps FantaCode stock. Because the
@@ -258,6 +289,17 @@ The pattern is always the same: spec fields come from the typed struct,
 KFO-only fields come from `extras`, and both survive whichever wire form
 the server chose. The FantaCode path needs no special handling at all — it
 is stock by definition.
+
+---
+
+## Which path should I pick?
+
+| What you are adding | Path | Wire reach | When to use |
+|---|---|---|---|
+| Fields on an existing packet | `extras` | JSON-only | Recommended default |
+| A brand-new header, KFO peers only | Register with **no options** | JSON-only | Recommended default |
+| KFO fields on a spec packet | Widened JSON (server side) | JSON-only (Fanta stays stock) | Recommended |
+| A brand-new header everyone must see | Register with **a schema** | Fanta + JSON | Only when Fanta-only peers must receive it |
 
 ---
 
