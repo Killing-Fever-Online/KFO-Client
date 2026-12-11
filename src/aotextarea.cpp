@@ -1,11 +1,8 @@
 #include "aotextarea.h"
 
-#include <QRegularExpression>
+#include "aoutils.h"
 
-namespace {
-const QRegularExpression url_parser_regex(
-    QStringLiteral("\\b(https?://\\S+\\.\\S+)\\b"));
-}
+#include <QRegularExpression>
 
 AOTextArea::AOTextArea(QWidget *p_parent, int p_log_length) : QTextBrowser(p_parent)
 {
@@ -17,7 +14,7 @@ QString AOTextArea::linkify(const QString &p_message)
   // Link before turning newlines into markup. Otherwise \S+ can consume the
   // generated <br> and the next line becomes part of the link.
   QString result = p_message.toHtmlEscaped();
-  result.replace(url_parser_regex, QStringLiteral("<a href=\"\\1\">\\1</a>"));
+  result.replace(AOUtils::urlRegex(), QStringLiteral("<a href=\"\\1\">\\1</a>"));
   result.replace('\n', QStringLiteral("<br>"));
   return result;
 }

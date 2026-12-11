@@ -31,6 +31,7 @@ qt_add_executable(Attorney_Online
   src/aoemotepreview.h
   src/aoevidencebutton.h
   src/aoevidencedisplay.h
+  src/aoevidencetextedit.h
   src/aographicsview.h
   src/aoimage.h
   src/aolayer.h
@@ -77,6 +78,7 @@ src/aoapplication.cpp
   src/aoemotepreview.cpp
   src/aoevidencebutton.cpp
   src/aoevidencedisplay.cpp
+  src/aoevidencetextedit.cpp
   src/aographicsview.cpp
   src/aoimage.cpp
   src/aolayer.cpp
