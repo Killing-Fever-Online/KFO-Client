@@ -443,6 +443,7 @@ void Courtroom::on_evidence_clicked(int p_id)
       pe.description = "<description>";
       pe.image = "empty.png";
       ao_app->send_packet(pe);
+    }
     else {
       evi_type f_evi;
       f_evi.name = "<name>";
