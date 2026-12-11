@@ -99,11 +99,9 @@ public:
 
   // Typed send path: spec packets encode to the session's wire form, and
   // custom packets go through the KFO registry (JSON-synced with the server).
-  kfo::AoBridge &bridge() { return net_manager->bridge(); }
-  void send_packet(const aolib::Outgoing &p) { net_manager->bridge().send(p); }
-  void send_custom(const std::string &header, const nlohmann::json &payload) {
-    net_manager->bridge().send_custom(header, payload);
-  }
+  kfo::AoBridge &bridge();
+  void send_packet(const aolib::Outgoing &p);
+  void send_custom(const std::string &header, const nlohmann::json &payload);
 
   void call_settings_menu(int initial_tab);
   void call_announce_menu(Courtroom *court);

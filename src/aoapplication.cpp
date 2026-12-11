@@ -98,6 +98,23 @@ AOApplication::~AOApplication()
   qInstallMessageHandler(original_message_handler);
 }
 
+
+kfo::AoBridge &AOApplication::bridge()
+{
+  return net_manager->bridge();
+}
+
+void AOApplication::send_packet(const aolib::Outgoing &p)
+{
+  net_manager->bridge().send(p);
+}
+
+void AOApplication::send_custom(const std::string &header,
+                                const nlohmann::json &payload)
+{
+  net_manager->bridge().send_custom(header, payload);
+}
+
 void AOApplication::construct_lobby()
 {
   if (lobby_constructed) {
@@ -321,7 +338,7 @@ void AOApplication::server_disconnected(const QString &reason)
       net_manager->join_to_server();
       const QString hdid = get_hdid();
       send_packet(aolib::RD{});
-      send_packet(aolib::CC{client_id, w_courtroom->get_cid(),
+      send_packet(aolib::CC{static_cast<int>(client_id), w_courtroom->get_cid(),
                             hdid.toStdString()});
       call_notice(tr("Success reconnecting to server."), 0);
       return;

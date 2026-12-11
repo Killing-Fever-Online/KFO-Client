@@ -243,7 +243,7 @@ void Courtroom::char_clicked(int n_char)
 
     if (n_char != m_cid || n_char == -1) {
   ao_app->send_custom("PW", {{"password", ui_char_password->text().toStdString()}});
-    ao_app->send_packet(aolib::CC{ao_app->client_id, n_char,
+    ao_app->send_packet(aolib::CC{static_cast<int>(ao_app->client_id), n_char,
                                   get_hdid().toStdString()});
   }
   if (n_char == m_cid || n_char == -1) {
