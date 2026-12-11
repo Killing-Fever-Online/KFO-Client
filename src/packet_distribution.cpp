@@ -219,10 +219,6 @@ void AOApplication::register_packet_handlers()
       flipping_supported = true;
     if (has("customobjections"))
       custom_objection_supported = true;
-    if (has("fastloading"))
-      fast_loading_supported = true;
-    if (has("noencryption"))
-      noencryption_supported = true;
     if (has("deskmod"))
       desk_mod_supported = true;
     if (has("evidence"))
@@ -479,8 +475,32 @@ void AOApplication::register_packet_handlers()
   s.OnRT([this](const aolib::RTToClient &rt) {
     if (!courtroom_constructed)
       return;
-    w_courtroom->handle_wtce(qs(rt.name),
-                             int(aolib::rt_animation_to_wire(rt.animation)));
+    // Legacy client UI pair: (animation name, variant index).
+    QString name;
+    int index = 0;
+    switch (rt.animation) {
+    case aolib::RTAnimation::witness_testimony:
+      name = "testimony1";
+      break;
+    case aolib::RTAnimation::end_animation:
+      name = "testimony1";
+      index = 1;
+      break;
+    case aolib::RTAnimation::cross_examination:
+      name = "testimony2";
+      break;
+    case aolib::RTAnimation::not_guilty:
+      name = "judgeruling";
+      break;
+    case aolib::RTAnimation::guilty:
+      name = "judgeruling";
+      index = 1;
+      break;
+    default:
+      name = qs(rt.name);
+      break;
+    }
+    w_courtroom->handle_wtce(name, index);
   });
 
   s.OnHP([this](const aolib::HPToClient &hp) {
