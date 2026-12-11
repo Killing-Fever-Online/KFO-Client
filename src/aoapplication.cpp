@@ -38,6 +38,7 @@ AOApplication::AOApplication(int &argc, char **argv) : QApplication(argc, argv)
   seed_base_if_missing();
 
   net_manager = new NetworkManager(this);
+  register_packet_handlers();
   connect(net_manager, &NetworkManager::connectionLost, this,
           &AOApplication::server_disconnected);
   connect(net_manager, &NetworkManager::packetSendFailed, this, [this] {
@@ -319,10 +320,9 @@ void AOApplication::server_disconnected(const QString &reason)
     {
       net_manager->join_to_server();
       const QString hdid = get_hdid();
-      send_server_packet(new AOPacket("RD"));
-      send_server_packet(new AOPacket("CC", {QString::number(client_id),
-                                              QString::number(w_courtroom->get_cid()),
-                                              hdid}));
+      send_packet(aolib::RD{});
+      send_packet(aolib::CC{client_id, w_courtroom->get_cid(),
+                            hdid.toStdString()});
       call_notice(tr("Success reconnecting to server."), 0);
       return;
     }
