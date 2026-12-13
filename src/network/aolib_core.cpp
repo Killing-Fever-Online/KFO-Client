@@ -197,7 +197,12 @@ aolib::SC decode_kfo_sc(const std::string& frame) {
 }  // namespace
 
 AoBridge::AoBridge(std::function<void(std::string)> write, std::function<void(std::string)> log)
-    : session_(make_session(std::move(write), std::move(log))) {}
+    : session_(make_session(std::move(write), std::move(log)))
+{
+    // The KFO registry must exist before the first frame is sent; character
+    // select sends PW/CU/TT immediately after the handshake.
+    register_kfo_packets();
+}
 
 void AoBridge::feed(const std::string& frame) {
     if (!frame.empty() && frame[0] == '{') {

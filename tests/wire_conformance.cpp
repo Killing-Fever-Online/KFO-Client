@@ -79,8 +79,33 @@ TEST_CASE("lenient vectors decode like their JSON form") {
               aolib::encode_decoded(from_json, aolib::WireMode::json));
     }
 }
+TEST_CASE("character select works out of the box: registry is registered at startup")
+{
+    // Reproduces the crash where selecting a character sent PW before the
+    // KFO registry existed: an AoBridge alone must make every KFO custom
+    // sendable. No explicit register_kfo_packets() call is allowed here.
+    std::vector<std::string> sent;
+    AoBridge bridge([&](std::string w) { sent.push_back(std::move(w)); });
+
+    bridge.send_custom("PW", {{"password", "my-password"}});
+    REQUIRE(sent.back() == "PW#my-password#%");
+
+    aolib::CC cc;
+    cc.player_id = 7;
+    cc.char_id = 2;
+    cc.char_password = "hdid";
+    bridge.send(cc);
+    REQUIRE(sent.back() == "CC#7#2#hdid#%");
+
+    bridge.send_custom("TT", {{"state", 1}, {"char_name", "Phoenix"}, {"emote", "1"}});
+    REQUIRE(sent.back() == "TT#1#Phoenix#1#%");
+
+    bridge.send_custom("CU", {{"authority", 1}, {"action", 1},
+                              {"char_name", "Phoenix"}, {"link", "http://x"}});
+    REQUIRE(sent.back() == "CU#1#1#Phoenix#http://x#%");
+}
+
 TEST_CASE("custom packets: KFO registry mirrors the server wire shapes") {
-    register_kfo_packets();
     std::vector<std::string> sent;
     AoBridge bridge([&](std::string w) { sent.push_back(std::move(w)); });
 
@@ -110,7 +135,6 @@ TEST_CASE("custom packets: KFO registry mirrors the server wire shapes") {
 }
 
 TEST_CASE("custom packets decode from both wire forms") {
-    register_kfo_packets();
     std::vector<std::string> sent;
     AoBridge bridge([&](std::string w) { sent.push_back(std::move(w)); });
 
@@ -139,7 +163,6 @@ TEST_CASE("custom packets decode from both wire forms") {
 }
 
 TEST_CASE("json mode switches on decryptor and sends JSON") {
-    register_kfo_packets();
     std::vector<std::string> sent;
     AoBridge bridge([&](std::string w) { sent.push_back(std::move(w)); });
     CHECK(!bridge.json_mode());
@@ -253,7 +276,6 @@ TEST_CASE("spec Fanta MS still decodes through the typed session") {
 }
 
 TEST_CASE("JSON MC keeps the KFO raw channel in extras") {
-    register_kfo_packets();
     std::vector<std::string> sent;
     AoBridge bridge([&](std::string w) { sent.push_back(std::move(w)); });
     aolib::MCToClient got;
