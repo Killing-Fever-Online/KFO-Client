@@ -162,7 +162,7 @@ void AOApplication::register_packet_handlers()
     send_packet(hi);
   });
 
-  s.OnID([this](const aolib::IDToClient &id) {
+  s.OnID([this, &bridge](const aolib::IDToClient &id) {
     client_id = id.player_id;
     server_software = qs(id.software);
 
