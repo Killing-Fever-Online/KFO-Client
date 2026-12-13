@@ -130,6 +130,10 @@ NetworkManager::NetworkManager(AOApplication *parent) : QObject(parent)
   // write hook goes through ship_server_packet for the connection guard.
   bridge_ = std::make_unique<kfo::AoBridge>(
       [this](std::string wire) {
+        // JSON frames need a newline terminator: TCP peers frame on it and
+        // WebSocket peers tolerate it (aolib strips it on decode).
+        if (!wire.empty() && wire.front() == '{' && wire.back() != '\n')
+          wire += '\n';
         ship_server_packet(QString::fromStdString(std::move(wire)));
       },
       [](std::string msg) {
@@ -333,6 +337,9 @@ void NetworkManager::connect_to_server(server_type p_server)
   disconnect_notice_shown = false;
   send_failure_reported = false;
   reset_connection_state();
+  // The wire mode is negotiated per connection: always start on Fanta and
+  // let the server switch us to JSON via decryptor.
+  bridge_->session().set_json_mode(false);
 
   qInfo().nospace().noquote() << "connecting to " << p_server.ip << ":"
                               << p_server.port;
