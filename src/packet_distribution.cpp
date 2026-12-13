@@ -176,6 +176,13 @@ void AOApplication::register_packet_handlers()
                  QString::number(get_minor_version()))
             .toStdString();
     send_packet(reply);
+
+    // Advertise aolib support: the server flips us to the JSON wire (which
+    // carries the KFO features); legacy servers ignore this custom packet.
+    bridge.send_custom("client_version",
+                       {{"parts", {std::to_string(get_release()),
+                                   std::to_string(get_major_version()),
+                                   std::to_string(get_minor_version())}}});
   });
 
   s.OnCT([this](const aolib::CTToClient &ct) {

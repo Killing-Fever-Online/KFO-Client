@@ -103,6 +103,9 @@ TEST_CASE("character select works out of the box: registry is registered at star
     bridge.send_custom("CU", {{"authority", 1}, {"action", 1},
                               {"char_name", "Phoenix"}, {"link", "http://x"}});
     REQUIRE(sent.back() == "CU#1#1#Phoenix#http://x#%");
+
+    bridge.send_custom("client_version", {{"parts", {"2", "11", "0"}}});
+    REQUIRE(sent.back() == "client_version#2#11#0#%");
 }
 
 TEST_CASE("custom packets: KFO registry mirrors the server wire shapes") {
