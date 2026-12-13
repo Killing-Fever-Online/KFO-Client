@@ -248,6 +248,65 @@ TEST_CASE("widened JSON PU keeps KFO update types in extras") {
     REQUIRE(!got.extras.contains("type"));
 }
 
+TEST_CASE("Fanta frames terminate at % only: multiline CT survives framing") {
+    std::string buffer =
+        "CT#DEMO#line one\nline two\nline three#1#%MS#0#0#A#n#m#def#0#0#1#0#0#0#0#0#0#-#-1#0##0#0#0#0#0#0#0#0#0#0#%";
+    const auto frames = AoBridge::extract_frames(buffer);
+    REQUIRE(frames.size() == 2);
+    REQUIRE(frames[0] == "CT#DEMO#line one\nline two\nline three#1#%");
+    REQUIRE(buffer.empty());
+}
+
+TEST_CASE("legacy Fanta: old KFO PU types 4-7 decode into extras") {
+    std::vector<std::string> sent;
+    AoBridge bridge([&](std::string w) { sent.push_back(std::move(w)); });
+    aolib::PU got;
+    bool fired = false;
+    bridge.set_on_kfo_pu([&](const aolib::PU& p) { got = p; fired = true; });
+
+    bridge.feed("PU#3#4#some description#%");
+    REQUIRE(fired);
+    REQUIRE(got.id == 3);
+    REQUIRE(got.extras["type"] == "4");
+    REQUIRE(got.data == "some description");
+
+    bridge.feed("PU#3#ooc_name#Nick#%");
+    REQUIRE(got.type == aolib::PlayerDataType::ooc_name);
+    REQUIRE(!got.extras.contains("type"));
+}
+
+TEST_CASE("legacy Fanta: multiline and extra-slot CT decode leniently") {
+    std::vector<std::string> sent;
+    AoBridge bridge([&](std::string w) { sent.push_back(std::move(w)); });
+    aolib::CTToClient got;
+    bool fired = false;
+    bridge.set_on_kfo_ct([&](const aolib::CTToClient& c) { got = c; fired = true; });
+
+    bridge.feed("CT#Demo#If you want to take things in the area into your evidence, you need to press 'Delete' for that evidence as well.&AREA#1#extra#%");
+    REQUIRE(fired);
+    REQUIRE(got.name == "Demo");
+    REQUIRE(got.message.find("Delete") != std::string::npos);
+    REQUIRE(got.is_from_server);
+
+    bridge.feed("CT#Demo#line one\nline two#0#%");
+    REQUIRE(got.message.find('\n') != std::string::npos);
+    REQUIRE(!got.is_from_server);
+}
+
+TEST_CASE("legacy Fanta: raw KFO sfx channel decodes into extras") {
+    std::vector<std::string> sent;
+    AoBridge bridge([&](std::string w) { sent.push_back(std::move(w)); });
+    aolib::MCToClient got;
+    bool fired = false;
+    bridge.set_on_kfo_mc([&](const aolib::MCToClient& m) { got = m; fired = true; });
+
+    bridge.feed("MC#s.mp3#-1##0#3#0#%");
+    REQUIRE(fired);
+    REQUIRE(got.name == "s.mp3");
+    REQUIRE(got.extras["channel_raw"] == 3);
+}
+
+
 TEST_CASE("widened JSON SC keeps name-only rows in extras") {
     std::vector<std::string> sent;
     AoBridge bridge([&](std::string w) { sent.push_back(std::move(w)); });

@@ -43,10 +43,15 @@ public:
     void set_on_kfo_ms(std::function<void(const aolib::MSToClient&)> h) { on_kfo_ms_ = std::move(h); }
     void set_on_kfo_pu(std::function<void(const aolib::PU&)> h) { on_kfo_pu_ = std::move(h); }
     void set_on_kfo_sc(std::function<void(const aolib::SC&)> h) { on_kfo_sc_ = std::move(h); }
+    // Legacy Fanta handlers: old KFO servers send KFO-shaped CT/MC/PU on the
+    // classic wire; the stock decoders reject those, so they decode leniently
+    // here and KFO-only values land in `extras` exactly like the JSON path.
+    void set_on_kfo_ct(std::function<void(const aolib::CTToClient&)> h) { on_kfo_ct_ = std::move(h); }
+    void set_on_kfo_mc(std::function<void(const aolib::MCToClient&)> h) { on_kfo_mc_ = std::move(h); }
 
     // Extract complete frames from a TCP byte buffer. Fanta frames end with
-    // '%', JSON frames end with a newline (aolib tolerates the trailing
-    // newline when decoding). Incomplete trailing data stays in `buffer`.
+    // '%' and may contain raw newlines; JSON frames end with a newline.
+    // Incomplete trailing data stays in `buffer`.
     static std::vector<std::string> extract_frames(std::string& buffer);
 
 private:
@@ -54,6 +59,8 @@ private:
     std::function<void(const aolib::MSToClient&)> on_kfo_ms_;
     std::function<void(const aolib::PU&)> on_kfo_pu_;
     std::function<void(const aolib::SC&)> on_kfo_sc_;
+    std::function<void(const aolib::CTToClient&)> on_kfo_ct_;
+    std::function<void(const aolib::MCToClient&)> on_kfo_mc_;
 };
 
 // Register every KFO-only header once at startup, before any session

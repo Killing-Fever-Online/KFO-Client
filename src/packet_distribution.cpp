@@ -184,6 +184,14 @@ void AOApplication::register_packet_handlers()
     w_courtroom->append_server_chatmessage(qs(ct.name), qs(ct.message),
                                            ct.is_from_server ? "1" : "0");
   });
+  // Old KFO servers send KFO-shaped CT on Fanta (multiline messages, extra
+  // slots); the lenient decoder feeds the same handler.
+  bridge.set_on_kfo_ct([this](const aolib::CTToClient &ct) {
+    if (!courtroom_constructed)
+      return;
+    w_courtroom->append_server_chatmessage(qs(ct.name), qs(ct.message),
+                                           ct.is_from_server ? "1" : "0");
+  });
 
   s.OnFL([this](const aolib::FL &fl) {
     yellow_text_supported = false;
@@ -460,6 +468,26 @@ void AOApplication::register_packet_handlers()
       contents << (mc.looping ? "1" : "0");
       // KFO /sfx rides channel 3 through JSON extras; spec channels map
       // to the music player channel list.
+      int channel = aolib::music_channel_to_wire(mc.channel);
+      if (mc.extras.is_object() && mc.extras.contains("channel_raw"))
+        channel = mc.extras["channel_raw"].get<int>();
+      contents << QString::number(channel);
+      const int flags = (mc.effects.fade_in ? 1 : 0) |
+                        (mc.effects.fade_out ? 2 : 0) |
+                        (mc.effects.sync_position ? 4 : 0);
+      contents << QString::number(flags);
+      w_courtroom->handle_song(&contents);
+    }
+  });
+  // Old KFO servers send the raw /sfx channel on Fanta; the lenient decoder
+  // feeds the same handler with channel_raw in extras.
+  bridge.set_on_kfo_mc([this](const aolib::MCToClient &mc) {
+    if (courtroom_constructed && courtroom_loaded) {
+      QStringList contents;
+      contents << qs(mc.name);
+      contents << QString::number(mc.char_id);
+      contents << qs(mc.showname);
+      contents << (mc.looping ? "1" : "0");
       int channel = aolib::music_channel_to_wire(mc.channel);
       if (mc.extras.is_object() && mc.extras.contains("channel_raw"))
         channel = mc.extras["channel_raw"].get<int>();

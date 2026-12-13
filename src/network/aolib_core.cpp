@@ -194,6 +194,99 @@ aolib::SC decode_kfo_sc(const std::string& frame) {
     return sc;
 }
 
+// ---------------------------------------------------------------------------
+// Lenient Fanta decoders for headers old KFO servers send in KFO shapes on
+// the classic wire. The spec decoders reject them (extra slots, unknown enum
+// ints), so they are parsed here with the KFO-only values in `extras`, the
+// same place the JSON path puts them.
+
+std::vector<std::string> split_fanta_args(const std::string& frame) {
+    std::string trimmed = frame;
+    if (!trimmed.empty() && trimmed.back() == '%') trimmed.pop_back();
+    std::vector<std::string> args;
+    std::size_t pos = 0;
+    while (pos <= trimmed.size()) {
+        std::size_t sep = trimmed.find('#', pos);
+        args.push_back(trimmed.substr(pos, sep == std::string::npos ? std::string::npos : sep - pos));
+        if (sep == std::string::npos) break;
+        pos = sep + 1;
+    }
+    if (!args.empty()) args.erase(args.begin());  // drop the header
+    return args;
+}
+
+aolib::PU decode_pu_fanta(const std::string& frame) {
+    const auto a = split_fanta_args(frame);
+    aolib::PU pu;
+    nlohmann::json extras = nlohmann::json::object();
+    if (a.size() > 0) {
+        try { pu.id = std::stoi(a[0]); }
+        catch (...) {}
+    }
+    if (a.size() > 1) {
+        const std::string& t = a[1];
+        try {
+            pu.type = aolib::player_data_type_from_string(t);
+        } catch (...) {
+            const bool numeric = !t.empty() && t.find_first_not_of("0123456789") == std::string::npos;
+            if (numeric) {
+                const int n = std::stoi(t);
+                if (n >= 0 && n <= 3) {
+                    try { pu.type = aolib::player_data_type_from_wire(n); }
+                    catch (...) { extras["type"] = t; }
+                } else {
+                    extras["type"] = t;  // old KFO update types "4"-"7"
+                }
+            } else {
+                extras["type"] = t;
+            }
+        }
+    }
+    if (a.size() > 2)
+        pu.data = aolib::unescape_fanta(a[2]);
+    if (!extras.empty()) pu.extras = extras;
+    return pu;
+}
+
+aolib::CTToClient decode_ct_fanta(const std::string& frame) {
+    const auto a = split_fanta_args(frame);
+    aolib::CTToClient ct;
+    if (a.size() > 0) ct.name = aolib::unescape_fanta(a[0]);
+    if (a.size() > 1) ct.message = aolib::unescape_fanta(a[1]);  // may contain '\n'
+    if (a.size() > 2) ct.is_from_server = a[2] == "1";
+    return ct;
+}
+
+aolib::MCToClient decode_mc_fanta(const std::string& frame) {
+    const auto a = split_fanta_args(frame);
+    aolib::MCToClient mc;
+    nlohmann::json extras = nlohmann::json::object();
+    if (a.size() > 0) mc.name = aolib::unescape_fanta(a[0]);
+    if (a.size() > 1) {
+        try { mc.char_id = std::stoi(a[1]); }
+        catch (...) {}
+    }
+    if (a.size() > 2) mc.showname = aolib::unescape_fanta(a[2]);
+    if (a.size() > 3) mc.looping = a[3] == "1";
+    if (a.size() > 4) {
+        const std::string& c = a[4];
+        try {
+            mc.channel = aolib::music_channel_from_wire(std::stoi(c));
+        } catch (...) {
+            extras["channel_raw"] = std::stoi(c);  // old KFO /sfx channel 3
+        }
+    }
+    if (a.size() > 5) {
+        try {
+            const int flags = std::stoi(a[5]);
+            mc.effects = aolib::MusicEffects{(flags & 1) != 0, (flags & 2) != 0,
+                                             (flags & 4) != 0};
+        } catch (...) {}
+    }
+    if (!extras.empty()) mc.extras = extras;
+    return mc;
+}
+
 }  // namespace
 
 AoBridge::AoBridge(std::function<void(std::string)> write, std::function<void(std::string)> log)
@@ -225,6 +318,28 @@ void AoBridge::feed(const std::string& frame) {
             try { on_kfo_sc_(decode_kfo_sc(frame)); } catch (...) {}
             return;
         }
+        session_.receive(frame);
+        return;
+    }
+
+    // Fanta: old KFO servers send KFO-shaped CT/MC/PU on the classic wire;
+    // those decode leniently here instead of failing in the stock decoders.
+    std::string header;
+    try {
+        header = aolib::read_header(frame);
+    } catch (...) {
+    }
+    if (header == "PU" && on_kfo_pu_) {
+        try { on_kfo_pu_(decode_pu_fanta(frame)); } catch (...) {}
+        return;
+    }
+    if (header == "CT" && on_kfo_ct_) {
+        try { on_kfo_ct_(decode_ct_fanta(frame)); } catch (...) {}
+        return;
+    }
+    if (header == "MC" && on_kfo_mc_) {
+        try { on_kfo_mc_(decode_mc_fanta(frame)); } catch (...) {}
+        return;
     }
     session_.receive(frame);
 }
@@ -232,12 +347,18 @@ void AoBridge::feed(const std::string& frame) {
 std::vector<std::string> AoBridge::extract_frames(std::string& buffer) {
     std::vector<std::string> frames;
     while (true) {
-        std::size_t percent = buffer.find('%');
-        std::size_t newline = buffer.find('\n');
         std::size_t cut = std::string::npos;
-        if (percent != std::string::npos) cut = percent + 1;
-        if (newline != std::string::npos && newline + 1 < cut) cut = newline + 1;
-        if (cut == std::string::npos || cut == 0) break;
+        if (!buffer.empty() && buffer[0] == '{') {
+            // JSON frame: newline-terminated.
+            cut = buffer.find('\n');
+            if (cut == std::string::npos) break;
+            cut += 1;
+        } else {
+            // Fanta frame: '%'-terminated, may contain raw newlines.
+            cut = buffer.find('%');
+            if (cut == std::string::npos) break;
+            cut += 1;
+        }
         frames.push_back(buffer.substr(0, cut));
         buffer.erase(0, cut);
     }
