@@ -37,6 +37,21 @@ target_link_libraries(kfo-wire-tests PRIVATE aolib-cpp)
 add_test(NAME kfo-wire-tests COMMAND kfo-wire-tests)
 set_tests_properties(kfo-wire-tests PROPERTIES
   WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+
+# End-to-end session simulation (no Qt, no sockets): the real client bridge
+# against a mimic of the KFO server - join over JSON and every KFO packet.
+add_executable(kfo-session-sim
+  src/network/aolib_core.cpp
+  tests/kfo_session_sim.cpp
+)
+target_include_directories(kfo-session-sim PRIVATE
+  src
+  ${CMAKE_CURRENT_SOURCE_DIR}/lib/aolib/cpp/third_party)
+target_link_libraries(kfo-session-sim PRIVATE aolib-cpp)
+add_test(NAME kfo-session-sim COMMAND kfo-session-sim)
+set_tests_properties(kfo-session-sim PROPERTIES
+  WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+
 # The vendored aolib suite looks for conformance/ and spec/ directories
 # relative to its working directory; mirror them next to its build dir so
 # ctest runs the suite unmodified (ctest executes tests from the directory
