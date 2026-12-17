@@ -364,6 +364,11 @@ std::vector<std::string> AoBridge::extract_frames(std::string& buffer) {
     }
     return frames;
 }
+
+bool is_handshake_decryptor(const aolib::decryptor& d) {
+    return d.value != "JSON";
+}
+
 // ---------------------------------------------------------------------------
 // KFO custom packet registry (mirrors server/network/packets.py).
 

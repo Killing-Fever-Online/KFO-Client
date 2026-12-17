@@ -68,4 +68,10 @@ private:
 // sides share the same wire shapes.
 void register_kfo_packets();
 
+// True when this decryptor starts the AO2 handshake (the client answers with
+// HI). The JSON-mode notice reuses the decryptor header with value "JSON"
+// mid-session; aolib switches the wire mode from it and it must not trigger
+// a second handshake.
+bool is_handshake_decryptor(const aolib::decryptor& d);
+
 }  // namespace kfo

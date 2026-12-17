@@ -190,6 +190,40 @@ TEST_CASE("json mode switches on decryptor and sends JSON") {
     REQUIRE(nlohmann::json::parse(sent.back())["count"] == 3);
 }
 
+TEST_CASE("JSON-mode notice decryptor does not repeat the handshake") {
+    // The server opens with decryptor#NOENCRYPT#%, then answers the
+    // client_version advertisement with a decryptor whose value is "JSON".
+    // Only the opening one starts the handshake: answering the notice with
+    // another HI makes the server kick the client for a repeated HDID.
+    aolib::decryptor opening;
+    opening.value = "NOENCRYPT";
+    CHECK(is_handshake_decryptor(opening));
+    aolib::decryptor notice;
+    notice.value = "JSON";
+    CHECK_FALSE(is_handshake_decryptor(notice));
+
+    std::vector<std::string> sent;
+    aolib::SessionConfig cfg;
+    cfg.send = [&](const std::string &w) { sent.push_back(w); };
+    aolib::ServerSession s(cfg);
+    int handshakes = 0;
+    s.OnDecryptor([&](const aolib::decryptor &d) {
+        if (!is_handshake_decryptor(d)) return;
+        ++handshakes;
+        aolib::HI hi;
+        hi.hdid = "hdid-value";
+        s.SendHI(hi);
+    });
+
+    s.receive("decryptor#NOENCRYPT#%");
+    REQUIRE(handshakes == 1);
+    REQUIRE(sent.back() == "HI#hdid-value#%");
+
+    s.receive("{\"$header\":\"decryptor\",\"value\":\"JSON\"}");
+    CHECK(s.json_mode());
+    CHECK(handshakes == 1);
+}
+
 TEST_CASE("TCP framing extracts complete Fanta and JSON frames") {
     std::string buffer = "HI#1#%CC#3#x#%{\"$header\":\"TT\",\"state\":1,\"char_name\":\"A\",\"emote\":\"B\"}\npartial";
     const auto frames = AoBridge::extract_frames(buffer);

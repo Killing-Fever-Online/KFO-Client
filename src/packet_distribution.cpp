@@ -139,7 +139,13 @@ void AOApplication::register_packet_handlers()
   bridge.set_on_kfo_sc([this](const aolib::SC &sc) { handle_sc_packet(sc); });
 
   // ---- handshake ----
-  s.OnDecryptor([this](const aolib::decryptor &) {
+  s.OnDecryptor([this](const aolib::decryptor &d) {
+    // The JSON-mode notice reuses the decryptor header; aolib has already
+    // switched the session's wire mode from it. Answering with another HI
+    // gets the connection kicked for a repeated HDID, and resetting the
+    // feature flags would drop what FL advertised earlier in the session.
+    if (!kfo::is_handshake_decryptor(d))
+      return;
     // default(legacy) values until FL announces the feature set
     yellow_text_supported = false;
     prezoom_supported = false;
