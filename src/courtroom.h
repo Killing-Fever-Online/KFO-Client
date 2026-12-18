@@ -9,6 +9,7 @@
 #include "aoemotebutton.h"
 #include "aoevidencebutton.h"
 #include "aoevidencedisplay.h"
+#include "aoevidencetextedit.h"
 #include "aoimage.h"
 #include "aolayer.h"
 #include "aomusicplayer.h"
@@ -903,7 +904,7 @@ private:
   AOButton *ui_evidence_transfer;
   AOButton *ui_evidence_save;
   AOButton *ui_evidence_load;
-  QPlainTextEdit *ui_evidence_description;
+  AOEvidenceTextEdit *ui_evidence_description;
 
 
   AOImage *ui_char_select_background;

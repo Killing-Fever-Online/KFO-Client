@@ -7,6 +7,13 @@
 #include <QRegularExpressionMatch>
 #include <QSettings>
 
+const QRegularExpression &AOUtils::urlRegex()
+{
+  static const QRegularExpression l_regex(
+      QStringLiteral("\\b(https?://\\S+\\.\\S+)\\b"));
+  return l_regex;
+}
+
 void AOUtils::migrateEffects(QSettings &p_effects_ini)
 {
   qDebug() << "Migrating effects from file:" << p_effects_ini.fileName();
