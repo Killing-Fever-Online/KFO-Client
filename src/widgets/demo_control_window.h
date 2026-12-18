@@ -23,10 +23,8 @@ public:
 
   void setPlayer(DemoPlayer *player);
   DemoPlayer *player() const { return m_player; }
-  void reject() override;
 
 protected:
-  void closeEvent(QCloseEvent *event) override;
   bool eventFilter(QObject *watched, QEvent *event) override;
 
 private slots:

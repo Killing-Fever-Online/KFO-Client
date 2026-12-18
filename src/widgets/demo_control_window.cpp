@@ -4,7 +4,6 @@
 #include "options.h"
 
 #include <QCheckBox>
-#include <QCloseEvent>
 #include <QDoubleSpinBox>
 #include <QFile>
 #include <QFileDialog>
@@ -30,8 +29,8 @@ DemoControlWindow::DemoControlWindow(QWidget *parent) : QDialog(parent)
 {
   setWindowTitle(tr("Demo Controls"));
   setWindowIcon(QIcon(":/resource/logo_ao2.png"));
-  setWindowFlag(Qt::Tool, true);
-  setWindowFlag(Qt::WindowStaysOnTopHint, true);
+  setWindowFlags(Qt::Tool | Qt::WindowTitleHint | Qt::CustomizeWindowHint |
+                 Qt::WindowStaysOnTopHint);
   setAttribute(Qt::WA_DeleteOnClose, false);
 
   QUiLoader loader;
@@ -215,15 +214,6 @@ void DemoControlWindow::setPlayer(DemoPlayer *player)
   } else {
     disableControls();
   }
-}
-
-void DemoControlWindow::closeEvent(QCloseEvent *event)
-{
-  event->ignore();
-}
-
-void DemoControlWindow::reject()
-{
 }
 
 bool DemoControlWindow::eventFilter(QObject *watched, QEvent *event)
@@ -449,7 +439,7 @@ void DemoControlWindow::refreshPosition()
   if (waitRemaining > 0) {
     ui_wait_label->setText(tr("Wait: %1s")
                                .arg(QString::number(waitRemaining / 1000.0,
-                                                    'f', 2)));
+                                                    'f', 1)));
   } else {
     ui_wait_label->clear();
   }
