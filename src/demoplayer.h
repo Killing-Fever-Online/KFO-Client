@@ -1,6 +1,8 @@
 #ifndef DEMOPLAYER_H
 #define DEMOPLAYER_H
 
+#include "demosnapshot.h"
+
 #include <QElapsedTimer>
 #include <QList>
 #include <QObject>
@@ -62,6 +64,7 @@ signals:
   void skipTimers(qint64 msecs);
   void skipChatQueueRequested();
   void resetClientRequested();
+  void snapshotRestoreRequested(const DemoSnapshot &snapshot);
   void fileLoaded(const QString &fileName, int eventCount, qint64 totalMs);
   void stateChanged(DemoPlayer::State state);
   void positionChanged(qint64 positionMs, qint64 totalMs);
@@ -85,7 +88,8 @@ private:
   void finishPlayback();
   void emitPosition();
   void sendPacket(const QString &packet);
-  bool isSideEffectPacket(const QString &packet) const;
+  void seekToMsInternal(qint64 targetMs, bool resumePlayback);
+  DemoSnapshot buildSnapshot(int eventCount, qint64 partialWaitLogicalMs) const;
   void requestSkipChatQueue();
   qint64 waitConsumedMs() const;
 
@@ -105,7 +109,6 @@ private:
   qint64 m_segmentElapsedMs = 0;
 
   bool m_waiting = false;
-  bool m_replayingSeek = false;
   qint64 m_waitStartPositionMs = 0;
   qint64 m_waitOriginalDurationMs = 0;
   qint64 m_waitLogicalTotalMs = 0;

@@ -133,7 +133,6 @@ bool DemoPlayer::loadFile(const QString &filename)
   requestSkipChatQueue();
   m_timer.stop();
   m_state = State::Idle;
-  m_replayingSeek = false;
   resetPlaybackState();
   m_events.clear();
   m_authPacket = QStringLiteral("SC#%");
@@ -277,38 +276,49 @@ void DemoPlayer::stepForward()
   if (!m_loaded || m_state == State::Finished)
     return;
 
+  const bool wasPlaying = m_state == State::Playing;
   requestSkipChatQueue();
 
-  if (m_state == State::Playing)
-    pause();
-
   if (m_waiting) {
-    completeWait(true);
-    if (m_state == State::Playing)
-      pause();
+    const qint64 remaining = m_waitRemainingMs;
+    if (remaining > 0 && m_speed > 0.0)
+      emit skipTimers(qRound(remaining / m_speed));
+    m_positionMs = m_waitStartPositionMs + m_waitOriginalDurationMs;
+    m_segmentElapsedMs += remaining;
+    m_waitRemainingMs = 0;
+    m_waiting = false;
+    m_timer.stop();
   }
 
   bool processed = false;
+  bool sentMessage = false;
   while (m_nextIndex < m_events.size()) {
     const Event &event = m_events.at(m_nextIndex);
     if (event.isWait) {
       const qint64 effective = effectiveWaitMs(event.durationMs);
+      if (effective > 0 && m_speed > 0.0)
+        emit skipTimers(qRound(effective / m_speed));
+      m_segmentElapsedMs += effective;
+      m_positionMs = event.startMs + event.durationMs;
       ++m_nextIndex;
-      m_waiting = true;
-      m_waitStartPositionMs = event.startMs;
-      m_waitOriginalDurationMs = event.durationMs;
-      m_waitLogicalTotalMs = effective;
-      m_waitRemainingMs = effective;
-      m_positionMs = event.startMs;
       processed = true;
-      break;
+      continue;
     }
+
     if (event.packet.startsWith(QStringLiteral("MS#")))
       m_segmentElapsedMs = 0;
     sendPacket(event.packet);
     m_positionMs = event.startMs;
     ++m_nextIndex;
     processed = true;
+
+    const int separator = event.packet.indexOf(QLatin1Char('#'));
+    const QString header =
+        separator < 0 ? event.packet : event.packet.left(separator);
+    if (header == QStringLiteral("MS")) {
+      sentMessage = true;
+      break;
+    }
   }
 
   if (!processed) {
@@ -316,12 +326,23 @@ void DemoPlayer::stepForward()
     return;
   }
 
-  if (m_state != State::Paused) {
+  if (!wasPlaying && m_state != State::Paused) {
     m_state = State::Paused;
     emit stateChanged(m_state);
   }
   emit eventChanged(m_nextIndex, m_events.size());
   emitPosition();
+
+  if (wasPlaying) {
+    if (m_state == State::Playing) {
+      if (m_waiting && m_waitRemainingMs > 0)
+        startWaitTimer();
+      else if (m_waiting)
+        completeWait(false);
+      else
+        schedulePlayback();
+    }
+  }
 }
 
 void DemoPlayer::stepBackward()
@@ -329,26 +350,58 @@ void DemoPlayer::stepBackward()
   if (!m_loaded)
     return;
 
-  if (m_state == State::Playing)
-    pause();
-
+  const bool wasPlaying = m_state == State::Playing;
   const qint64 current = positionMs();
-  qint64 target = 0;
+  QList<qint64> previousFrames;
   for (const Event &event : std::as_const(m_events)) {
-    if (event.startMs < current - 1)
-      target = event.startMs;
-    else
+    if (event.startMs >= current - 1)
       break;
+    if (event.isWait)
+      continue;
+    const int separator = event.packet.indexOf(QLatin1Char('#'));
+    const QString header =
+        separator < 0 ? event.packet : event.packet.left(separator);
+    if (header != QStringLiteral("MS"))
+      continue;
+    if (previousFrames.isEmpty() ||
+        previousFrames.last() != event.startMs)
+      previousFrames.append(event.startMs);
   }
-  seekToMs(target);
+  const int framesBack = wasPlaying ? 2 : 1;
+  const qint64 target =
+      previousFrames.isEmpty()
+          ? 0
+          : previousFrames.at(qMax(0, previousFrames.size() - framesBack));
+
+  seekToMsInternal(target, false);
+
+  for (const Event &event : std::as_const(m_events)) {
+    if (event.startMs != target || event.isWait)
+      continue;
+    const int separator = event.packet.indexOf(QLatin1Char('#'));
+    const QString header =
+        separator < 0 ? event.packet : event.packet.left(separator);
+    if (header == QStringLiteral("MS") || header == QStringLiteral("RT"))
+      sendPacket(event.packet);
+  }
+
+  if (wasPlaying) {
+    m_state = State::Playing;
+    emit stateChanged(m_state);
+    if (m_waiting && m_waitRemainingMs > 0)
+      startWaitTimer();
+    else if (m_waiting)
+      completeWait(false);
+    else
+      schedulePlayback();
+    emitPosition();
+  }
 }
 
 void DemoPlayer::skipWait()
 {
   if (!m_loaded || !m_waiting)
     return;
-
-  requestSkipChatQueue();
 
   const bool wasPlaying = m_state == State::Playing;
   completeWait(true);
@@ -417,28 +470,41 @@ void DemoPlayer::setSkipChatQueueEnabled(bool enabled)
 
 void DemoPlayer::seekToMs(qint64 targetMs)
 {
+  seekToMsInternal(targetMs, true);
+}
+
+void DemoPlayer::seekToMsInternal(qint64 targetMs, bool resumePlayback)
+{
   if (!m_loaded)
     return;
 
   targetMs = qBound<qint64>(0, targetMs, m_totalMs);
-  const bool wasPlaying = m_state == State::Playing;
+  const bool wasPlaying = m_state == State::Playing && resumePlayback;
 
   requestSkipChatQueue();
   m_timer.stop();
   resetPlaybackState();
-  emit resetClientRequested();
-  m_replayingSeek = true;
 
+  auto effectiveForSegment = [this](qint64 waitMs, qint64 segment) {
+    if (m_maxWaitMs == -1)
+      return waitMs;
+    if (waitMs + segment <= m_maxWaitMs)
+      return waitMs;
+    return qMax<qint64>(0, m_maxWaitMs - segment);
+  };
+
+  qint64 segmentElapsed = 0;
   bool found = false;
   for (int i = 0; i < m_events.size(); ++i) {
     const Event &event = m_events.at(i);
     if (event.isWait) {
+      const qint64 effective =
+          effectiveForSegment(event.durationMs, segmentElapsed);
       const qint64 waitEnd = event.startMs + event.durationMs;
       if (targetMs < waitEnd) {
-        const qint64 effective = effectiveWaitMs(event.durationMs);
         const qint64 partial = qMax<qint64>(0, targetMs - event.startMs);
         const qint64 consumed = qMin(partial, effective);
-        m_segmentElapsedMs += consumed;
+        m_segmentElapsedMs = segmentElapsed + consumed;
         m_nextIndex = i + 1;
         m_waiting = true;
         m_waitStartPositionMs = event.startMs;
@@ -446,30 +512,33 @@ void DemoPlayer::seekToMs(qint64 targetMs)
         m_waitLogicalTotalMs = effective;
         m_waitRemainingMs = qMax<qint64>(0, effective - consumed);
         m_positionMs = targetMs;
+        emit snapshotRestoreRequested(buildSnapshot(i, consumed));
         found = true;
         break;
       }
-      m_segmentElapsedMs += effectiveWaitMs(event.durationMs);
+      segmentElapsed += effective;
       continue;
     }
 
     if (event.startMs > targetMs) {
       m_nextIndex = i;
       m_positionMs = event.startMs;
+      m_segmentElapsedMs = segmentElapsed;
+      emit snapshotRestoreRequested(buildSnapshot(i, 0));
       found = true;
       break;
     }
     if (event.packet.startsWith(QStringLiteral("MS#")))
-      m_segmentElapsedMs = 0;
-    sendPacket(event.packet);
+      segmentElapsed = 0;
   }
 
   if (!found) {
     m_nextIndex = m_events.size();
     m_positionMs = m_totalMs;
+    m_segmentElapsedMs = segmentElapsed;
     m_waiting = false;
+    emit snapshotRestoreRequested(buildSnapshot(m_events.size(), 0));
   }
-  m_replayingSeek = false;
 
   if (targetMs >= m_totalMs) {
     m_state = State::Finished;
@@ -618,19 +687,40 @@ void DemoPlayer::finishPlayback()
 
 void DemoPlayer::sendPacket(const QString &packet)
 {
-  if (m_replayingSeek && isSideEffectPacket(packet))
-    return;
   emit packetReady(packet);
 }
 
-bool DemoPlayer::isSideEffectPacket(const QString &packet) const
+DemoSnapshot DemoPlayer::buildSnapshot(int eventCount,
+                                        qint64 partialWaitLogicalMs) const
 {
-  const int separator = packet.indexOf(QLatin1Char('#'));
-  const QString header =
-      separator < 0 ? packet : packet.left(separator);
-  return header == QStringLiteral("MS") || header == QStringLiteral("MC") ||
-         header == QStringLiteral("RT") || header == QStringLiteral("CT") ||
-         header == QStringLiteral("BB") || header == QStringLiteral("ZZ");
+  DemoSnapshot snapshot;
+  qint64 segmentElapsed = 0;
+  auto effectiveForSegment = [this](qint64 waitMs, qint64 segment) {
+    if (m_maxWaitMs == -1)
+      return waitMs;
+    if (waitMs + segment <= m_maxWaitMs)
+      return waitMs;
+    return qMax<qint64>(0, m_maxWaitMs - segment);
+  };
+
+  const int count = qBound(0, eventCount, m_events.size());
+  for (int i = 0; i < count; ++i) {
+    const Event &event = m_events.at(i);
+    if (event.isWait) {
+      const qint64 effective =
+          effectiveForSegment(event.durationMs, segmentElapsed);
+      advanceDemoClocks(snapshot, qRound(effective / m_speed));
+      segmentElapsed += effective;
+      continue;
+    }
+    applyDemoStatePacket(snapshot, event.packet);
+    if (event.packet.startsWith(QStringLiteral("MS#")))
+      segmentElapsed = 0;
+  }
+
+  if (partialWaitLogicalMs > 0)
+    advanceDemoClocks(snapshot, qRound(partialWaitLogicalMs / m_speed));
+  return snapshot;
 }
 
 void DemoPlayer::requestSkipChatQueue()

@@ -47,6 +47,13 @@ void AOClockLabel::stop()
   timer.stop();
 }
 
+void AOClockLabel::reset()
+{
+  time_format = QStringLiteral("hh:mm:ss");
+  p_time_interval = 1000 / 60;
+  stop();
+}
+
 void AOClockLabel::skip(qint64 msecs)
 {
   qint64 ms_left = QDateTime::currentDateTime().msecsTo(target_time);

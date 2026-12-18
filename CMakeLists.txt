@@ -46,6 +46,7 @@ qt_add_executable(Attorney_Online
   src/debug_functions.h
   src/demoplayer.h
   src/demoserver.h
+  src/demosnapshot.h
   src/eventfilters.h
   src/file_functions.h
   src/hardware_functions.h
@@ -95,6 +96,7 @@ src/aoapplication.cpp
   src/debug_functions.cpp
   src/demoplayer.cpp
   src/demoserver.cpp
+  src/demosnapshot.cpp
   src/discord_rich_presence.cpp
   src/emotes.cpp
   src/evidence.cpp

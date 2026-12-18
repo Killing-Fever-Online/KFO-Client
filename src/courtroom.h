@@ -20,6 +20,7 @@
 #include "aotextarea.h"
 #include "chatlogpiece.h"
 #include "datatypes.h"
+#include "demosnapshot.h"
 #include "debug_functions.h"
 #include "file_functions.h"
 #include "hardware_functions.h"
@@ -203,6 +204,11 @@ public:
   // sets desk and bg based on pos in chatmessage
   void set_scene(bool show_desk, QString f_side);
 
+  // play a music channel without logging or replaying an already playing track
+  void play_demo_music(const QString &song, int channel);
+  void resetDemoEnvironment();
+  void clearDemoMusic();
+
   // sets ui_vp_player_char according to SELF_OFFSET, only a function bc it's used with desk_mod 4 and 5
   void set_self_offset(const QString& p_list);
 
@@ -255,6 +261,10 @@ public:
   void skip_demo_chat_queue();
   // Drop pending messages without logging, used when demo playback is reset or seeks
   void clear_demo_chat_queue();
+  // Clear all demo-managed presentation state without logging or playing audio.
+  void resetDemoState();
+  // Apply a demo timeline snapshot after clearing managed state.
+  void restoreDemoSnapshot(const DemoSnapshot &snapshot);
 
   enum LogMode {
     IO_ONLY,
@@ -717,6 +727,7 @@ private:
   QString selected_side = "";
 
   QString current_background = "default";
+  std::array<QString, DemoSnapshot::musicChannelCount> m_demo_music_tracks;
   QString current_side = "";
   QString current_desk = "";
 

@@ -274,7 +274,10 @@ void AOApplication::construct_courtroom()
     QObject::connect(demo_server->player(), &DemoPlayer::skipChatQueueRequested,
                      w_courtroom, &Courtroom::skip_demo_chat_queue);
     QObject::connect(demo_server->player(), &DemoPlayer::resetClientRequested,
-                     w_courtroom, &Courtroom::clear_demo_chat_queue);
+                     w_courtroom, &Courtroom::resetDemoState);
+    QObject::connect(demo_server->player(),
+                     &DemoPlayer::snapshotRestoreRequested, w_courtroom,
+                     &Courtroom::restoreDemoSnapshot);
   }
   else {
     qWarning() << "demo server did not exist during courtroom construction";
