@@ -1,0 +1,120 @@
+#ifndef DEMOPLAYER_H
+#define DEMOPLAYER_H
+
+#include <QElapsedTimer>
+#include <QList>
+#include <QObject>
+#include <QString>
+#include <QTimer>
+
+class DemoPlayer : public QObject {
+  Q_OBJECT
+
+public:
+  enum class State { Idle, Playing, Paused, Finished };
+  Q_ENUM(State)
+
+  struct Event {
+    QString packet;
+    qint64 durationMs = 0;
+    qint64 startMs = 0;
+    bool isWait = false;
+  };
+
+  explicit DemoPlayer(QObject *parent = nullptr);
+
+  QString fileName() const { return m_fileName; }
+  QString authPacket() const { return m_authPacket; }
+  int characterCount() const { return m_characterCount; }
+  bool hasFile() const { return m_loaded; }
+
+  State state() const { return m_state; }
+  qint64 totalMs() const { return m_totalMs; }
+  qint64 positionMs() const;
+  qint64 waitRemainingMs() const;
+  int eventCount() const { return m_events.size(); }
+  int currentEventIndex() const { return m_nextIndex; }
+
+  double speed() const { return m_speed; }
+  int maxWaitMs() const { return m_maxWaitMs; }
+  bool loopEnabled() const { return m_loopEnabled; }
+  bool skipChatQueueEnabled() const { return m_skipChatQueueEnabled; }
+
+public slots:
+  bool loadFile(const QString &filename);
+  bool reload();
+  void play();
+  void pause();
+  void togglePlayback();
+  void stop();
+  void restart();
+  void stepForward();
+  void stepBackward();
+  void skipWait();
+  void setSpeed(double speed);
+  void setMaxWaitMs(int maxWaitMs);
+  void setLoopEnabled(bool enabled);
+  void setSkipChatQueueEnabled(bool enabled);
+  void seekToMs(qint64 targetMs);
+
+signals:
+  void packetReady(const QString &packet);
+  void skipTimers(qint64 msecs);
+  void skipChatQueueRequested();
+  void resetClientRequested();
+  void fileLoaded(const QString &fileName, int eventCount, qint64 totalMs);
+  void stateChanged(DemoPlayer::State state);
+  void positionChanged(qint64 positionMs, qint64 totalMs);
+  void eventChanged(int index, int count);
+  void speedChanged(double speed);
+  void maxWaitChanged(int maxWaitMs);
+  void loopChanged(bool enabled);
+  void skipChatQueueChanged(bool enabled);
+  void finished();
+  void error(const QString &message);
+
+private slots:
+  void onWaitTimeout();
+
+private:
+  void resetPlaybackState();
+  void schedulePlayback();
+  qint64 effectiveWaitMs(qint64 waitMs) const;
+  void startWaitTimer();
+  void completeWait(bool manualSkip);
+  void finishPlayback();
+  void emitPosition();
+  void sendPacket(const QString &packet);
+  bool isSideEffectPacket(const QString &packet) const;
+  void requestSkipChatQueue();
+  qint64 waitConsumedMs() const;
+
+  QList<Event> m_events;
+  QString m_fileName;
+  QString m_authPacket = QStringLiteral("SC#%");
+  int m_characterCount = 0;
+  bool m_loaded = false;
+
+  State m_state = State::Idle;
+  QTimer m_timer;
+  QElapsedTimer m_waitClock;
+
+  int m_nextIndex = 0;
+  qint64 m_positionMs = 0;
+  qint64 m_totalMs = 0;
+  qint64 m_segmentElapsedMs = 0;
+
+  bool m_waiting = false;
+  bool m_replayingSeek = false;
+  qint64 m_waitStartPositionMs = 0;
+  qint64 m_waitOriginalDurationMs = 0;
+  qint64 m_waitLogicalTotalMs = 0;
+  qint64 m_waitRemainingMs = 0;
+
+  double m_speed = 1.0;
+  int m_maxWaitMs = -1;
+  bool m_loopEnabled = false;
+  bool m_skipChatQueueEnabled = true;
+};
+
+#endif // DEMOPLAYER_H

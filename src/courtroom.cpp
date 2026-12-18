@@ -490,6 +490,7 @@ Courtroom::Courtroom(AOApplication *p_ao_app) : QMainWindow()
   QAction* action_image_streaming = new QAction("Image streaming", this);
   QAction* action_settings = new QAction("Settings", this);
   QAction* action_return_lobby = new QAction("Return to Lobby", this);
+  QAction* action_demo_controls = new QAction("Demo Controls...", this);
   action_image_streaming->setEnabled(false);
   action_reload_theme->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_R));
   action_change_character->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_T));
@@ -548,6 +549,7 @@ Courtroom::Courtroom(AOApplication *p_ao_app) : QMainWindow()
   MainMenu->addAction(action_image_streaming);  //
   MainMenu->addAction(action_settings);        //
   MainMenu->addAction(action_return_lobby);   //
+  MainMenu->addAction(action_demo_controls);  //
 
   CharacterMenu->addAction(action_hide);              //
   CharacterMenu->addAction(action_narrator);         //
@@ -587,6 +589,7 @@ Courtroom::Courtroom(AOApplication *p_ao_app) : QMainWindow()
   connect(action_open_dl_manager, &QAction::triggered, this, [this]() { ao_app->call_settings_menu(1); });
   connect(action_settings, &QAction::triggered, this, &Courtroom::on_settings_clicked);
   connect(action_return_lobby, &QAction::triggered, this, &Courtroom::on_return_to_lobby_clicked);
+  connect(action_demo_controls, &QAction::triggered, this, [this]() { ao_app->show_demo_controls(); });
 
   connect(action_preanim, &QAction::triggered, this, &Courtroom::on_pre_clicked);
   connect(action_flip, &QAction::triggered, this, &Courtroom::on_flip_clicked);
@@ -1672,7 +1675,8 @@ void Courtroom::done_received()
   m_cid = -1;
   ao_app->net_manager->set_character_id(m_cid);
 
-  if (char_list.size() > 0)
+  if (char_list.size() > 0 &&
+      ao_app->server_software != QStringLiteral("DEMOINTERNAL"))
   {
     set_char_select();
   }
@@ -2602,6 +2606,9 @@ void Courtroom::chatmessage_enqueue(QStringList p_contents)
   if (mute_map.value(f_char_id))
     return;
 
+  const bool interrupt = m_interruptNextChatmessage;
+  m_interruptNextChatmessage = false;
+
   // Use null showname if packet does not support 2.6+ extensions
   QString showname = QString();
   if (SHOWNAME < p_contents.size())
@@ -2653,8 +2660,8 @@ void Courtroom::chatmessage_enqueue(QStringList p_contents)
 
   // Our settings disabled queue, or no message is being parsed right now and we're not waiting on one
   bool start_queue = Options::getInstance().textStayTime() <= 0 || (text_state >= 2 && !text_queue_timer->isActive());
-  // Objections also immediately play the message
-  if (start_queue || is_objection)
+  // Objections and demo control interrupts also immediately play the message
+  if (start_queue || is_objection || interrupt)
     chatmessage_dequeue(); // Process the message instantly
   // Otherwise, since a message is being parsed, chat_tick() should be called which will call dequeue once it's done.
 }
@@ -2680,6 +2687,21 @@ void Courtroom::skip_chatmessage_queue()
     bool sender = Options::getInstance().desynchronisedLogsEnabled() || p_contents[CHAR_ID].toInt() == m_cid;
     log_chatmessage(p_contents[MESSAGE], p_contents[CHAR_ID].toInt(), p_contents[SHOWNAME], p_contents[CHAR_NAME], p_contents[OBJECTION_MOD], p_contents[EVIDENCE_ID].toInt(), p_contents[TEXT_COLOR].toInt(), DISPLAY_ONLY, sender);
   }
+}
+
+void Courtroom::skip_demo_chat_queue()
+{
+  if (text_queue_timer->isActive())
+    text_queue_timer->stop();
+  skip_chatmessage_queue();
+  m_interruptNextChatmessage = true;
+}
+
+void Courtroom::clear_demo_chat_queue()
+{
+  if (text_queue_timer->isActive())
+    text_queue_timer->stop();
+  chatmessage_queue.clear();
 }
 
 void Courtroom::unpack_chatmessage(QStringList p_contents)

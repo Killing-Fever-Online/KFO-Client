@@ -251,6 +251,10 @@ public:
 
   // Skip the current queue, adding all the queue messages to the logs if desynchronized logs are disabled
   void skip_chatmessage_queue();
+  // Skip pending messages on demo controls, matching area transfer/objection behavior
+  void skip_demo_chat_queue();
+  // Drop pending messages without logging, used when demo playback is reset or seeks
+  void clear_demo_chat_queue();
 
   enum LogMode {
     IO_ONLY,
@@ -483,6 +487,7 @@ private:
   QString last_ic_message = "";
 
   QQueue<QStringList> chatmessage_queue;
+  bool m_interruptNextChatmessage = false;
 
   // determines how fast messages tick onto screen
   QTimer *chat_tick_timer;

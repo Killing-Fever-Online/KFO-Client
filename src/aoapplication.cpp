@@ -1,4 +1,5 @@
 #include "aoapplication.h"
+#include "widgets/demo_control_window.h"
 
 #include "archive_drop_handler.h"
 #include "bassmidi.h"
@@ -93,6 +94,8 @@ AOApplication::~AOApplication()
 {
   destruct_lobby();
   destruct_courtroom();
+  delete demo_controls;
+  demo_controls = nullptr;
   delete discord;
   qInstallMessageHandler(original_message_handler);
 }
@@ -115,10 +118,43 @@ void AOApplication::construct_lobby()
   if (Options::getInstance().discordEnabled())
     discord->state_lobby();
 
+  if (demo_controls)
+    demo_controls->setPlayer(nullptr);
   if (demo_server)
-      demo_server->deleteLater();
+    demo_server->deleteLater();
   demo_server = new DemoServer(this);
+
+  if (!demo_controls)
+    demo_controls = new DemoControlWindow();
+  demo_controls->setPlayer(demo_server->player());
+  connect(demo_server, &DemoServer::show_controls_requested, this,
+          &AOApplication::show_demo_controls);
+  connect(demo_server, &DemoServer::session_ended, this, [this]() {
+    if (demo_controls)
+      demo_controls->hide();
+  });
+
   w_lobby->show();
+}
+
+void AOApplication::show_demo_controls()
+{
+  if (!demo_controls || !demo_server || !demo_server->player() ||
+      !demo_server->player()->hasFile()) {
+    return;
+  }
+  QWidget *parent = nullptr;
+  if (courtroom_constructed)
+    parent = w_courtroom;
+  else if (lobby_constructed)
+    parent = w_lobby;
+  if (parent && demo_controls->parentWidget() != parent) {
+    const Qt::WindowFlags flags = demo_controls->windowFlags();
+    demo_controls->setParent(parent, flags);
+  }
+  demo_controls->show();
+  demo_controls->raise();
+  demo_controls->activateWindow();
 }
 
 void AOApplication::destruct_lobby()
@@ -128,6 +164,10 @@ void AOApplication::destruct_lobby()
     return;
   }
 
+  if (demo_controls && demo_controls->parentWidget() == w_lobby) {
+    demo_controls->hide();
+    demo_controls->setParent(nullptr, demo_controls->windowFlags());
+  }
   delete w_lobby;
   w_lobby = nullptr;
   lobby_constructed = false;
@@ -231,6 +271,10 @@ void AOApplication::construct_courtroom()
   if (demo_server != nullptr) {
     QObject::connect(demo_server, &DemoServer::skip_timers,
                      w_courtroom, &Courtroom::skip_clocks);
+    QObject::connect(demo_server->player(), &DemoPlayer::skipChatQueueRequested,
+                     w_courtroom, &Courtroom::skip_demo_chat_queue);
+    QObject::connect(demo_server->player(), &DemoPlayer::resetClientRequested,
+                     w_courtroom, &Courtroom::clear_demo_chat_queue);
   }
   else {
     qWarning() << "demo server did not exist during courtroom construction";
@@ -244,6 +288,10 @@ void AOApplication::destruct_courtroom()
     return;
   }
 
+  if (demo_controls && demo_controls->parentWidget() == w_courtroom) {
+    demo_controls->hide();
+    demo_controls->setParent(nullptr, demo_controls->windowFlags());
+  }
   delete w_courtroom;
   w_courtroom = nullptr;
   courtroom_constructed = false;

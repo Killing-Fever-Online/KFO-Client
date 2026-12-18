@@ -363,6 +363,8 @@ void AOApplication::server_packet_received(AOPacket *p_packet)
     courtroom_loaded = true;
 
     destruct_lobby();
+    if (server_software == QStringLiteral("DEMOINTERNAL"))
+      show_demo_controls();
     log_to_demo = false;
   }
   else if (header == "BN") {

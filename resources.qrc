@@ -16,6 +16,7 @@
         <file>resource/ui/direct_connect_dialog.ui</file>
         <file>resource/ui/moderator_action_dialog.ui</file>
         <file>resource/ui/lobby.ui</file>
+        <file>resource/ui/demo_control_window.ui</file>
         <file>resource/ui/lobby_assets/down-arrow.png</file>
         <file>resource/ui/lobby_assets/up-arrow.png</file>
         <file>resource/ui/lobby_assets/Apollo_BG.png</file>
