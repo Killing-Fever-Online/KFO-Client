@@ -26,6 +26,7 @@ public:
 
 protected:
   bool eventFilter(QObject *watched, QEvent *event) override;
+  void closeEvent(QCloseEvent *event) override;
 
 private slots:
   void onLoadClicked();
@@ -74,6 +75,8 @@ private:
 
   QDoubleSpinBox *ui_speed_spin;
   QSpinBox *ui_max_wait_spin;
+  QCheckBox *ui_wait_after_message_check;
+  QSpinBox *ui_min_wait_spin;
   QCheckBox *ui_skip_chat_queue_check;
   QCheckBox *ui_loop_check;
 };

@@ -318,6 +318,9 @@ void Lobby::on_load_demo_released()
   if (!ao_app->demo_server->open_file())
     return;
   ao_app->demo_server->start_server();
+  join_after_connect = true;
+  ui_server_player_count_lbl->setText(tr("Connecting..."));
+  ui_connect_button->setEnabled(false);
   server_type demo_server;
   demo_server.ip = "127.0.0.1";
   demo_server.port = ao_app->demo_server->port;
@@ -326,7 +329,11 @@ void Lobby::on_load_demo_released()
 
 void Lobby::on_refresh_released()
 {
-  net_manager->get_server_list(std::bind(&Lobby::list_servers, this));
+  QPointer<Lobby> lobby(this);
+  net_manager->get_server_list([lobby]() {
+    if (lobby)
+      lobby->list_servers();
+  });
   get_motd();
   list_favorites();
 }
@@ -621,7 +628,11 @@ void Lobby::onSettingsRequested()
   connect(&options, &AOOptionsDialog::reloadThemeRequest, this,
           &Lobby::onReloadThemeRequested);
   options.exec();
-  net_manager->get_server_list(std::bind(&Lobby::list_servers, this));
+  QPointer<Lobby> lobby(this);
+  net_manager->get_server_list([lobby]() {
+    if (lobby)
+      lobby->list_servers();
+  });
 }
 
 void Lobby::list_servers()

@@ -213,9 +213,22 @@ void DemoServer::handle_packet(AOPacket *p_packet)
           tr("Current demo file reloaded. Use the Demo Controls window or "
              "send /play in OOC to begin playback."));
     } else if (cmd == QStringLiteral("/min_wait")) {
-      send_demo_message(
-          tr("min_wait is deprecated. Use the client Settings for minimum "
-             "wait instead!"));
+      if (args.size() > 1) {
+        bool ok = false;
+        const int value = args.at(1).toInt(&ok);
+        if (!ok) {
+          send_demo_message(tr("Not a valid integer!"));
+        } else {
+          m_player->setMinWaitMs(value < 0 ? -1 : value);
+          send_demo_message(
+              tr("Current min_wait is %1 milliseconds.")
+                  .arg(m_player->minWaitMs()));
+        }
+      } else {
+        send_demo_message(
+            tr("Current min_wait is %1 milliseconds.")
+                .arg(m_player->minWaitMs()));
+      }
     } else if (cmd == QStringLiteral("/demo")) {
       emit show_controls_requested();
     } else if (cmd == QStringLiteral("/help")) {

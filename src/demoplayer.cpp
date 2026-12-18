@@ -200,6 +200,8 @@ void DemoPlayer::play()
   m_state = State::Playing;
   emit stateChanged(m_state);
 
+  if (m_waitingForMessageFinish)
+    return;
   if (wasPaused && m_waiting) {
     if (m_waitRemainingMs <= 0) {
       completeWait(false);
@@ -278,6 +280,7 @@ void DemoPlayer::stepForward()
 
   const bool wasPlaying = m_state == State::Playing;
   requestSkipChatQueue();
+  m_waitingForMessageFinish = false;
 
   if (m_waiting) {
     const qint64 remaining = m_waitRemainingMs;
@@ -316,6 +319,8 @@ void DemoPlayer::stepForward()
     const QString header =
         separator < 0 ? event.packet : event.packet.left(separator);
     if (header == QStringLiteral("MS")) {
+      if (m_WaitAfterMessage)
+        m_waitingForMessageFinish = true;
       sentMessage = true;
       break;
     }
@@ -381,8 +386,11 @@ void DemoPlayer::stepBackward()
     const int separator = event.packet.indexOf(QLatin1Char('#'));
     const QString header =
         separator < 0 ? event.packet : event.packet.left(separator);
-    if (header == QStringLiteral("MS") || header == QStringLiteral("RT"))
+    if (header == QStringLiteral("MS") || header == QStringLiteral("RT")) {
       sendPacket(event.packet);
+      if (header == QStringLiteral("MS") && m_WaitAfterMessage)
+        m_waitingForMessageFinish = true;
+    }
   }
 
   if (wasPlaying) {
@@ -452,6 +460,28 @@ void DemoPlayer::setMaxWaitMs(int maxWaitMs)
   emit maxWaitChanged(m_maxWaitMs);
 }
 
+void DemoPlayer::setMinWaitMs(int minWaitMs)
+{
+  minWaitMs = minWaitMs < 0 ? -1 : minWaitMs;
+  if (minWaitMs == m_minWaitMs)
+    return;
+  m_minWaitMs = minWaitMs;
+  emit minWaitChanged(m_minWaitMs);
+}
+
+void DemoPlayer::setWaitAfterMessage(bool enabled)
+{
+  if (enabled == m_WaitAfterMessage)
+    return;
+  m_WaitAfterMessage = enabled;
+  if (!enabled && m_waitingForMessageFinish) {
+    m_waitingForMessageFinish = false;
+    if (m_state == State::Playing)
+      schedulePlayback();
+  }
+  emit WaitAfterMessageChanged(m_WaitAfterMessage);
+}
+
 void DemoPlayer::setLoopEnabled(bool enabled)
 {
   if (enabled == m_loopEnabled)
@@ -486,11 +516,7 @@ void DemoPlayer::seekToMsInternal(qint64 targetMs, bool resumePlayback)
   resetPlaybackState();
 
   auto effectiveForSegment = [this](qint64 waitMs, qint64 segment) {
-    if (m_maxWaitMs == -1)
-      return waitMs;
-    if (waitMs + segment <= m_maxWaitMs)
-      return waitMs;
-    return qMax<qint64>(0, m_maxWaitMs - segment);
+    return effectiveWaitMsForSegment(waitMs, segment);
   };
 
   qint64 segmentElapsed = 0;
@@ -570,6 +596,15 @@ void DemoPlayer::onWaitTimeout()
   completeWait(false);
 }
 
+void DemoPlayer::onChatMessageFinished()
+{
+  if (!m_waitingForMessageFinish)
+    return;
+  m_waitingForMessageFinish = false;
+  if (m_state == State::Playing)
+    schedulePlayback();
+}
+
 void DemoPlayer::resetPlaybackState()
 {
   m_timer.stop();
@@ -577,6 +612,7 @@ void DemoPlayer::resetPlaybackState()
   m_positionMs = 0;
   m_segmentElapsedMs = 0;
   m_waiting = false;
+  m_waitingForMessageFinish = false;
   m_waitStartPositionMs = 0;
   m_waitOriginalDurationMs = 0;
   m_waitLogicalTotalMs = 0;
@@ -585,15 +621,26 @@ void DemoPlayer::resetPlaybackState()
 
 qint64 DemoPlayer::effectiveWaitMs(qint64 waitMs) const
 {
-  if (m_maxWaitMs == -1)
-    return waitMs;
-  if (waitMs + m_segmentElapsedMs <= m_maxWaitMs)
-    return waitMs;
-  return qMax<qint64>(0, m_maxWaitMs - m_segmentElapsedMs);
+  return effectiveWaitMsForSegment(waitMs, m_segmentElapsedMs);
+}
+
+qint64 DemoPlayer::effectiveWaitMsForSegment(qint64 waitMs,
+                                             qint64 segmentElapsed) const
+{
+  qint64 effective = waitMs;
+  if (m_maxWaitMs != -1 &&
+      waitMs + segmentElapsed > m_maxWaitMs)
+    effective = qMax<qint64>(0, m_maxWaitMs - segmentElapsed);
+  if (segmentElapsed == 0 && m_minWaitMs != -1 && effective < m_minWaitMs)
+    effective = m_minWaitMs;
+  return effective;
 }
 
 void DemoPlayer::schedulePlayback()
 {
+  if (m_waitingForMessageFinish)
+    return;
+
   while (m_state == State::Playing && m_nextIndex < m_events.size()) {
     const Event &event = m_events.at(m_nextIndex);
     if (event.isWait) {
@@ -625,6 +672,11 @@ void DemoPlayer::schedulePlayback()
     sendPacket(event.packet);
     m_positionMs = event.startMs;
     ++m_nextIndex;
+    if (event.packet.startsWith(QStringLiteral("MS#")) &&
+        m_WaitAfterMessage) {
+      m_waitingForMessageFinish = true;
+      return;
+    }
   }
 
   if (m_state == State::Playing && m_nextIndex >= m_events.size())
@@ -677,6 +729,7 @@ void DemoPlayer::finishPlayback()
 
   m_timer.stop();
   m_waiting = false;
+  m_waitingForMessageFinish = false;
   m_positionMs = m_totalMs;
   m_state = State::Finished;
   emit stateChanged(m_state);
@@ -696,11 +749,7 @@ DemoSnapshot DemoPlayer::buildSnapshot(int eventCount,
   DemoSnapshot snapshot;
   qint64 segmentElapsed = 0;
   auto effectiveForSegment = [this](qint64 waitMs, qint64 segment) {
-    if (m_maxWaitMs == -1)
-      return waitMs;
-    if (waitMs + segment <= m_maxWaitMs)
-      return waitMs;
-    return qMax<qint64>(0, m_maxWaitMs - segment);
+    return effectiveWaitMsForSegment(waitMs, segment);
   };
 
   const int count = qBound(0, eventCount, m_events.size());

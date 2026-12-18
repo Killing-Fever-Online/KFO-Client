@@ -6,7 +6,7 @@
    <rect>
     <x>0</x>
     <y>0</y>
-    <width>720</width>
+    <width>739</width>
     <height>214</height>
    </rect>
   </property>
@@ -108,35 +108,6 @@
        </property>
        <property name="value">
         <double>1.000000000000000</double>
-       </property>
-      </widget>
-     </item>
-     <item>
-      <widget class="QLabel" name="max_wait_label">
-       <property name="text">
-        <string>Max wait</string>
-       </property>
-      </widget>
-     </item>
-     <item>
-      <widget class="QSpinBox" name="max_wait_spin">
-       <property name="specialValueText">
-        <string>Off</string>
-       </property>
-       <property name="suffix">
-        <string> ms</string>
-       </property>
-       <property name="minimum">
-        <number>-1</number>
-       </property>
-       <property name="maximum">
-        <number>86400000</number>
-       </property>
-       <property name="singleStep">
-        <number>100</number>
-       </property>
-       <property name="value">
-        <number>-1</number>
        </property>
       </widget>
      </item>
@@ -244,6 +215,74 @@
    <item>
     <layout class="QHBoxLayout" name="transport_layout">
      <item>
+      <widget class="QLabel" name="min_wait_label">
+       <property name="text">
+        <string>Min wait</string>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QSpinBox" name="min_wait_spin">
+       <property name="specialValueText">
+        <string>Off</string>
+       </property>
+       <property name="suffix">
+        <string> ms</string>
+       </property>
+       <property name="minimum">
+        <number>-1</number>
+       </property>
+       <property name="maximum">
+        <number>86400000</number>
+       </property>
+       <property name="singleStep">
+        <number>100</number>
+       </property>
+       <property name="value">
+        <number>-1</number>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QLabel" name="max_wait_label">
+       <property name="text">
+        <string>Max wait</string>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QSpinBox" name="max_wait_spin">
+       <property name="specialValueText">
+        <string>Off</string>
+       </property>
+       <property name="suffix">
+        <string> ms</string>
+       </property>
+       <property name="minimum">
+        <number>-1</number>
+       </property>
+       <property name="maximum">
+        <number>86400000</number>
+       </property>
+       <property name="singleStep">
+        <number>100</number>
+       </property>
+       <property name="value">
+        <number>-1</number>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QCheckBox" name="wait_after_message_check">
+       <property name="toolTip">
+        <string>Start counting Max wait after the IC message finishes displaying instead of when it is posted.</string>
+       </property>
+       <property name="text">
+        <string>wait AFTER msg</string>
+       </property>
+      </widget>
+     </item>
+     <item>
       <spacer name="transport_spacer">
        <property name="orientation">
         <enum>Qt::Orientation::Horizontal</enum>
@@ -255,13 +294,6 @@
         </size>
        </property>
       </spacer>
-     </item>
-     <item>
-      <widget class="QPushButton" name="skip_wait_button">
-       <property name="text">
-        <string>Skip Wait</string>
-       </property>
-      </widget>
      </item>
      <item>
       <widget class="QLabel" name="wait_label">
@@ -277,17 +309,11 @@
       </widget>
      </item>
      <item>
-      <spacer name="horizontalSpacer_2">
-       <property name="orientation">
-        <enum>Qt::Orientation::Horizontal</enum>
+      <widget class="QPushButton" name="skip_wait_button">
+       <property name="text">
+        <string>Skip Wait</string>
        </property>
-       <property name="sizeHint" stdset="0">
-        <size>
-         <width>40</width>
-         <height>20</height>
-        </size>
-       </property>
-      </spacer>
+      </widget>
      </item>
     </layout>
    </item>

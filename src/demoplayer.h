@@ -39,6 +39,8 @@ public:
 
   double speed() const { return m_speed; }
   int maxWaitMs() const { return m_maxWaitMs; }
+  int minWaitMs() const { return m_minWaitMs; }
+  bool WaitAfterMessage() const { return m_WaitAfterMessage; }
   bool loopEnabled() const { return m_loopEnabled; }
   bool skipChatQueueEnabled() const { return m_skipChatQueueEnabled; }
 
@@ -55,7 +57,10 @@ public slots:
   void skipWait();
   void setSpeed(double speed);
   void setMaxWaitMs(int maxWaitMs);
+  void setMinWaitMs(int minWaitMs);
+  void setWaitAfterMessage(bool enabled);
   void setLoopEnabled(bool enabled);
+  void onChatMessageFinished();
   void setSkipChatQueueEnabled(bool enabled);
   void seekToMs(qint64 targetMs);
 
@@ -71,6 +76,8 @@ signals:
   void eventChanged(int index, int count);
   void speedChanged(double speed);
   void maxWaitChanged(int maxWaitMs);
+  void minWaitChanged(int minWaitMs);
+  void WaitAfterMessageChanged(bool enabled);
   void loopChanged(bool enabled);
   void skipChatQueueChanged(bool enabled);
   void finished();
@@ -83,6 +90,7 @@ private:
   void resetPlaybackState();
   void schedulePlayback();
   qint64 effectiveWaitMs(qint64 waitMs) const;
+  qint64 effectiveWaitMsForSegment(qint64 waitMs, qint64 segmentElapsed) const;
   void startWaitTimer();
   void completeWait(bool manualSkip);
   void finishPlayback();
@@ -108,7 +116,10 @@ private:
   qint64 m_totalMs = 0;
   qint64 m_segmentElapsedMs = 0;
 
+  bool m_isInICMessage = false;
+
   bool m_waiting = false;
+  bool m_waitingForMessageFinish = false;
   qint64 m_waitStartPositionMs = 0;
   qint64 m_waitOriginalDurationMs = 0;
   qint64 m_waitLogicalTotalMs = 0;
@@ -116,6 +127,8 @@ private:
 
   double m_speed = 1.0;
   int m_maxWaitMs = -1;
+  int m_minWaitMs = -1;
+  bool m_WaitAfterMessage = false;
   bool m_loopEnabled = false;
   bool m_skipChatQueueEnabled = true;
 };

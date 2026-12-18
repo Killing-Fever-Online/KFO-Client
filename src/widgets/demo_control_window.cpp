@@ -3,7 +3,9 @@
 #include "file_functions.h"
 #include "options.h"
 
+#include <QApplication>
 #include <QCheckBox>
+#include <QCloseEvent>
 #include <QDoubleSpinBox>
 #include <QFile>
 #include <QFileDialog>
@@ -12,6 +14,7 @@
 #include <QKeySequence>
 #include <QMouseEvent>
 #include <QLabel>
+#include <QMessageBox>
 #include <QPushButton>
 #include <QShortcut>
 #include <QSignalBlocker>
@@ -60,6 +63,8 @@ DemoControlWindow::DemoControlWindow(QWidget *parent) : QDialog(parent)
   FROM_UI(QPushButton, skip_wait_button);
   FROM_UI(QDoubleSpinBox, speed_spin);
   FROM_UI(QSpinBox, max_wait_spin);
+  FROM_UI(QCheckBox, wait_after_message_check);
+  FROM_UI(QSpinBox, min_wait_spin);
   FROM_UI(QCheckBox, skip_chat_queue_check);
   FROM_UI(QCheckBox, loop_check);
 
@@ -71,6 +76,12 @@ DemoControlWindow::DemoControlWindow(QWidget *parent) : QDialog(parent)
   ui_max_wait_spin->setToolTip(
       tr("Skip dead air longer than this value in milliseconds. "
          "-1 disables the limit."));
+  ui_min_wait_spin->setToolTip(
+      tr("Make sure this message remains on screen for this value in milliseconds. "
+         "-1 disables the limit."));
+  ui_wait_after_message_check->setToolTip(
+      tr("Start counting the Waits after the IC message finishes displaying "
+         "instead of when it is posted."));
   ui_wait_label->setToolTip(
       tr("Time remaining until the next demo event."));
   ui_skip_wait_button->setToolTip(tr("Skip the current wait immediately."));
@@ -109,6 +120,15 @@ DemoControlWindow::DemoControlWindow(QWidget *parent) : QDialog(parent)
   connect(ui_max_wait_spin, &QSpinBox::valueChanged, this, [this](int value) {
     if (m_player)
       m_player->setMaxWaitMs(value < 0 ? -1 : value);
+  });
+  connect(ui_wait_after_message_check, &QCheckBox::toggled, this,
+          [this](bool checked) {
+            if (m_player)
+              m_player->setWaitAfterMessage(checked);
+          });
+  connect(ui_min_wait_spin, &QSpinBox::valueChanged, this, [this](int value) {
+    if (m_player)
+      m_player->setMinWaitMs(value < 0 ? -1 : value);
   });
   connect(ui_skip_chat_queue_check, &QCheckBox::toggled, this,
           [this](bool checked) {
@@ -164,6 +184,27 @@ DemoControlWindow::DemoControlWindow(QWidget *parent) : QDialog(parent)
 
 DemoControlWindow::~DemoControlWindow() = default;
 
+void DemoControlWindow::closeEvent(QCloseEvent *event)
+{
+  const bool showReopenHint = !QApplication::closingDown();
+  QDialog::closeEvent(event);
+
+  if (!showReopenHint)
+    return;
+
+  QTimer::singleShot(0, this, [this]() {
+    if (QApplication::closingDown() || isVisible())
+      return;
+    QWidget *mainWindow = parentWidget() ? parentWidget()->window() : nullptr;
+    if (!mainWindow || !mainWindow->isVisible())
+      return;
+    QMessageBox::information(
+        this, tr("Demo Controls"),
+        tr("Demo Controls can be reopened from Main -> Demo Controls...\n"
+           "or by typing /demo in OOC chat."));
+  });
+}
+
 void DemoControlWindow::setPlayer(DemoPlayer *player)
 {
   if (m_player == player)
@@ -193,6 +234,15 @@ void DemoControlWindow::setPlayer(DemoPlayer *player)
   connect(m_player, &DemoPlayer::maxWaitChanged, this, [this](int value) {
     const QSignalBlocker blocker(ui_max_wait_spin);
     ui_max_wait_spin->setValue(value);
+  });
+  connect(m_player, &DemoPlayer::WaitAfterMessageChanged, this,
+          [this](bool enabled) {
+            const QSignalBlocker blocker(ui_wait_after_message_check);
+            ui_wait_after_message_check->setChecked(enabled);
+          });
+  connect(m_player, &DemoPlayer::minWaitChanged, this, [this](int value) {
+    const QSignalBlocker blocker(ui_min_wait_spin);
+    ui_min_wait_spin->setValue(value);
   });
   connect(m_player, &DemoPlayer::skipChatQueueChanged, this,
           [this](bool enabled) {
@@ -301,10 +351,15 @@ void DemoControlWindow::syncControls()
   }
   const QSignalBlocker speedBlocker(ui_speed_spin);
   const QSignalBlocker maxWaitBlocker(ui_max_wait_spin);
+  const QSignalBlocker WaitAfterMessageBlocker(
+      ui_wait_after_message_check);
   const QSignalBlocker skipChatQueueBlocker(ui_skip_chat_queue_check);
   const QSignalBlocker loopBlocker(ui_loop_check);
   ui_speed_spin->setValue(m_player->speed());
   ui_max_wait_spin->setValue(m_player->maxWaitMs());
+  ui_wait_after_message_check->setChecked(
+      m_player->WaitAfterMessage());
+  ui_min_wait_spin->setValue(m_player->minWaitMs());
   ui_skip_chat_queue_check->setChecked(m_player->skipChatQueueEnabled());
   ui_loop_check->setChecked(m_player->loopEnabled());
   updateStateWidgets();
@@ -331,6 +386,8 @@ void DemoControlWindow::updateStateWidgets()
   ui_timeline_slider->setEnabled(loaded);
   ui_speed_spin->setEnabled(loaded);
   ui_max_wait_spin->setEnabled(loaded);
+  ui_wait_after_message_check->setEnabled(loaded);
+  ui_min_wait_spin->setEnabled(loaded);
   ui_skip_chat_queue_check->setEnabled(loaded);
   ui_loop_check->setEnabled(loaded);
 
@@ -358,6 +415,8 @@ void DemoControlWindow::disableControls()
   ui_timeline_slider->setEnabled(false);
   ui_speed_spin->setEnabled(false);
   ui_max_wait_spin->setEnabled(false);
+  ui_wait_after_message_check->setEnabled(false);
+  ui_min_wait_spin->setEnabled(false);
   ui_skip_chat_queue_check->setEnabled(false);
   ui_loop_check->setEnabled(false);
   {

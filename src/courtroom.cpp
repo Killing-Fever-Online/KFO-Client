@@ -4468,6 +4468,7 @@ void Courtroom::start_chat_ticking()
       delay = 1; // Makes Emote Queue less likely to desync
     if (delay > 0 && !text_queue_timer->isActive())
       text_queue_timer->start(delay);
+    emit chatMessageFinished();
     return;
   }
 
@@ -4554,6 +4555,7 @@ void Courtroom::chat_tick()
     }
     ui_vp_chat_arrow->transform_mode = ao_app->get_misc_scaling(f_custom_theme);
     ui_vp_chat_arrow->load_image("chat_arrow", f_custom_theme); // Chat stopped being processed, indicate that.
+    emit chatMessageFinished();
     QString f_message_filtered = filter_ic_text(f_message, true, -1, m_chatmessage[TEXT_COLOR].toInt());
     for (int c = 0; c < max_colors; ++c) {
       additive_previous = additive_previous.replace("$c" + QString::number(c), char_color_rgb_list.at(c).name(QColor::HexRgb));
