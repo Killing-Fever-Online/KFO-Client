@@ -49,7 +49,7 @@ DemoControlWindow::DemoControlWindow(QWidget *parent) : QDialog(parent)
 {
   setWindowTitle(tr("Demo Controls"));
   setWindowIcon(QIcon(":/resource/logo_ao2.png"));
-  setWindowFlags(Qt::Tool | Qt::WindowStaysOnTopHint);
+  setWindowFlags(Qt::Tool);
   setAttribute(Qt::WA_DeleteOnClose, false);
 
   QUiLoader loader;
