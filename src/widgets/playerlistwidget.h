@@ -3,6 +3,7 @@
 
 #include "datatypes.h"
 
+#include <QHash>
 #include <QMap>
 #include <QPair>
 #include <QPointer>
@@ -55,6 +56,7 @@ private:
   QMap<int, QTreeWidgetItem *> m_item_map;
   QMap<QString, QTreeWidgetItem *> m_category_item_map;
   QMap<int, int> m_registration_order;
+  QHash<int, QString> m_pending_icon_paths;
   int m_next_registration_order = 0;
   QStringList m_area_names;
   QPair<int, QPointer<ModeratorDialog>> active_moderator_menu;
@@ -67,6 +69,7 @@ private:
   void addPlayer(int playerId);
   void removePlayer(int playerId);
   void updatePlayer(int playerId, bool updateIcon);
+  void updatePlayerIcon(int playerId);
 
   QTreeWidgetItem *ensureCategoryItem(const QString &categoryKey);
   void updateCategoryLabel(const QString &categoryKey);
@@ -86,6 +89,8 @@ Q_SIGNALS:
 
 private Q_SLOTS:
   void onCustomContextMenuRequested(const QPoint &pos);
+  void retryIconDownload(const QString &relativePath);
+  void reloadPlayerIcons();
 };
 
 #endif // PLAYERLISTWIDGET_H
