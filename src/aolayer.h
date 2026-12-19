@@ -134,6 +134,10 @@ protected:
 
   int duration = 0;
 
+  void request_animation_metadata(const QString &relativePath);
+  bool consume_animation_metadata(const QString &relativePath);
+  QString m_pending_metadata_path;
+
   // Start playback of the movie (if animated).
   void play();
 
@@ -193,6 +197,7 @@ private:
   // Ensures positions.ini is available before resolving a background.
   // Returns true while the positions.ini download is started or in flight.
   bool ensure_positions_ini(const QString &p_position, bool p_desk);
+  QString resolve_image(const VPath &path) const;
   void on_webcache_file_downloaded(const QString &relativePath);
   void on_webcache_download_failed(const QString &relativePath);
 

@@ -184,6 +184,7 @@ public:
   QString get_sfx(QString p_sfx, QString p_misc="", QString p_character="");
   QString download_sfx(QString p_sfx, QString p_misc="", QString p_character="");
   QString get_pos_path(const QString& pos, bool desk = false);
+  QVector<VPath> get_pos_paths(const QString& pos, bool desk = false);
   // pre-2.8 old style pos handling
   QString get_old_pos_path(const QString& pos, bool desk = false);
   // Returns the server-dictated desk overlay path for pos, or empty.
@@ -424,6 +425,16 @@ private:
   const int HOTFIX = 0;
 
   WebCache *m_webcache = nullptr;
+  struct LegacyPosPaths
+  {
+    QString back_name;
+    QString desk_name;
+    VPath back;
+    VPath desk;
+  };
+  QVector<LegacyPosPaths> get_legacy_pos_paths(const QString &pos,
+                                                bool default_folder = false);
+  QVector<VPath> get_pos_server_overlay_paths(const QString &pos);
   void requestExactPaths(const QVector<VPath> &pathlist);
   QString download_audio_asset(const QVector<VPath> &pathlist,
                                AssetClass assetClass);

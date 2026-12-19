@@ -7,6 +7,7 @@
 
 #include <QDir>
 #include <QRegularExpression>
+#include <QSet>
 #include <QStandardPaths>
 #include <QStringBuilder>
 
@@ -134,95 +135,84 @@ QString AOApplication::get_pos_path(const QString& pos, const bool desk)
   return get_old_pos_path(pos, desk);
 }
 
-QString AOApplication::get_pos_server_overlay(const QString &pos)
+QVector<VPath> AOApplication::get_pos_server_overlay_paths(const QString &pos)
 {
   if (w_courtroom == nullptr || w_courtroom->server_overlay.isEmpty())
   {
-    return QString();
+    return {};
   }
 
+  return {
+      get_background_path(w_courtroom->server_overlay),
+      VPath("overlays/" + w_courtroom->server_overlay + "/" + pos),
+      VPath("overlays/" + w_courtroom->server_overlay)};
+}
+
+QString AOApplication::get_pos_server_overlay(const QString &pos)
+{
   QString result;
-  // Overlay is located inside of our BG folder
-  VPath path = get_background_path(w_courtroom->server_overlay);
-  if (!get_image_suffix(path).isEmpty())
+  for (const VPath &path : get_pos_server_overlay_paths(pos))
   {
-    result = path.toQString();
+    if (!get_image_suffix(path).isEmpty())
+    {
+      result = path.toQString();
+    }
   }
+  return result;
+}
 
-  // Specific overlay *folder* to access inside of the overlay folder
-  path = VPath("overlays/" + w_courtroom->server_overlay + "/" + pos);
-  if (!get_image_suffix(path).isEmpty())
+QVector<AOApplication::LegacyPosPaths>
+AOApplication::get_legacy_pos_paths(const QString &pos, bool default_folder)
+{
+  QVector<LegacyPosPaths> result;
+  const auto path_for = [this, default_folder](const QString &file) {
+    return default_folder ? get_default_background_path(file)
+                          : get_background_path(file);
+  };
+  const auto append = [&result, &path_for](const QString &back,
+                                                 const QString &desk) {
+    result.append({back, desk, path_for(back), path_for(desk)});
+  };
+
+  append("wit", "wit_overlay");
+  append("witnessempty", "stand");
+
+  if (pos == "def")
+    append("defenseempty", "defensedesk");
+  else if (pos == "pro")
+    append("prosecutorempty", "prosecutiondesk");
+  else if (pos == "jud")
+    append("judgestand", "judgedesk");
+  else if (pos == "hld")
+    append("helperstand", "helperdesk");
+  else if (pos == "hlp")
+    append("prohelperstand", "prohelperdesk");
+  else if (pos == "jur")
+    append("jurystand", "jurydesk");
+  else if (pos == "sea")
+    append("seancestand", "seancedesk");
+
+  if (!pos.isEmpty())
   {
-    result = path.toQString();
+    append(pos, pos + "_overlay");
   }
-
-  // Specific file path to access inside of the overlay folder
-  path = VPath("overlays/" + w_courtroom->server_overlay);
-  if (!get_image_suffix(path).isEmpty())
-  {
-    result = path.toQString();
-  }
-
   return result;
 }
 
 QString AOApplication::get_old_pos_path(const QString& pos, const bool desk)
 {
-  QString f_background = "wit";
-  QString f_desk_image = "wit_overlay";
-  // if we have pre-2.8-style positions, e.g. witnessempty.png, use that as the default.
-  if (file_exists(get_image_suffix(get_background_path("witnessempty")))) {
-    f_background = "witnessempty";
-    f_desk_image = "stand";
-  }
-
-  // Pre-2.8-style positions are detected
-  if (pos == "def" && file_exists(get_image_suffix(
-                             get_background_path("defenseempty")))) {
-    f_background = "defenseempty";
-    f_desk_image = "defensedesk";
-  }
-  else if (pos == "pro" &&
-           file_exists(get_image_suffix(
-               get_background_path("prosecutorempty")))) {
-    f_background = "prosecutorempty";
-    f_desk_image = "prosecutiondesk";
-  }
-  else if (pos == "jud" && file_exists(get_image_suffix(
-                                  get_background_path("judgestand")))) {
-    f_background = "judgestand";
-    f_desk_image = "judgedesk";
-  }
-  else if (pos == "hld" &&
-           file_exists(get_image_suffix(
-               get_background_path("helperstand")))) {
-    f_background = "helperstand";
-    f_desk_image = "helperdesk";
-  }
-  else if (pos == "hlp" &&
-           file_exists(get_image_suffix(
-               get_background_path("prohelperstand")))) {
-    f_background = "prohelperstand";
-    f_desk_image = "prohelperdesk";
-  }
-  else if (pos == "jur" && file_exists(get_image_suffix(
-                                  get_background_path("jurystand")))) {
-    f_background = "jurystand";
-    f_desk_image = "jurydesk";
-  }
-  else if (pos == "sea" &&
-           file_exists(get_image_suffix(
-               get_background_path("seancestand")))) {
-    f_background = "seancestand";
-    f_desk_image = "seancedesk";
-  }
-
-  if (file_exists(get_image_suffix(
-          get_background_path(pos)))) // Unique pos path
+  const QVector<LegacyPosPaths> candidates = get_legacy_pos_paths(pos);
+  LegacyPosPaths selected = candidates.first();
+  for (const LegacyPosPaths &candidate : candidates)
   {
-    f_background = pos;
-    f_desk_image = pos + "_overlay";
+    if (file_exists(get_image_suffix(candidate.back)))
+    {
+      selected = candidate;
+    }
   }
+
+  QString f_background = selected.back_name;
+  QString f_desk_image = selected.desk_name;
 
   // Special desk handling
   QString desk_override = read_design_ini("overlays/" + f_background, get_background_path("design.ini"));
@@ -249,6 +239,48 @@ QString AOApplication::get_old_pos_path(const QString& pos, const bool desk)
     return get_background_path(f_desk_image).toQString();
   }
   return get_background_path(f_background).toQString();
+}
+
+QVector<VPath> AOApplication::get_pos_paths(const QString &pos, bool desk)
+{
+  QVector<VPath> result;
+  QSet<QString> seen;
+  const auto append = [&result, &seen](const VPath &path) {
+    const QString value = path.toQString();
+    if (value.isEmpty())
+    {
+      return;
+    }
+    const QString key = QDir::cleanPath(value).toLower();
+    if (seen.contains(key))
+    {
+      return;
+    }
+    seen.insert(key);
+    result.append(path);
+  };
+
+  append(VPath(get_pos_path(pos, desk)));
+
+  if (desk)
+  {
+    const QVector<VPath> overlays = get_pos_server_overlay_paths(pos);
+    for (auto it = overlays.crbegin(); it != overlays.crend(); ++it)
+    {
+      append(*it);
+    }
+  }
+
+  for (bool default_folder : {false, true})
+  {
+    const QVector<LegacyPosPaths> candidates =
+        get_legacy_pos_paths(pos, default_folder);
+    for (auto it = candidates.crbegin(); it != candidates.crend(); ++it)
+    {
+      append(desk ? it->desk : it->back);
+    }
+  }
+  return result;
 }
 
 

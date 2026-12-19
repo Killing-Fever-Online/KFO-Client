@@ -6,6 +6,7 @@
 #include "options.h"
 #include "webcache.h"
 
+#include <QDir>
 #include <QFileInfo>
 
 static QThreadPool *thread_pool;
@@ -181,8 +182,19 @@ bool BackgroundLayer::ensure_positions_ini(const QString &p_position, bool p_des
 
   m_pending_position = p_position;
   m_pending_desk = p_desk;
+  m_pending_metadata_path.clear();
   m_pending_path = lowerPath;
   return true;
+}
+
+QString BackgroundLayer::resolve_image(const VPath &path) const
+{
+  QString resolved = ao_app->get_real_path(path);
+  if (resolved.isEmpty())
+  {
+    resolved = ao_app->get_image_suffix(path);
+  }
+  return resolved;
 }
 
 bool BackgroundLayer::download_image(QString p_position, bool p_desk)
@@ -198,31 +210,32 @@ bool BackgroundLayer::download_image(QString p_position, bool p_desk)
     return true;
   }
 
-  const QString relative_path = ao_app->get_pos_path(p_position, p_desk);
-  if (relative_path.isEmpty())
+  const QVector<VPath> pathlist = ao_app->get_pos_paths(p_position, p_desk);
+  for (const VPath &vpath : pathlist)
   {
-    return false;
-  }
+    const QString relative_path = vpath.toQString();
+    if (relative_path.isEmpty())
+    {
+      continue;
+    }
+    if (!resolve_image(vpath).isEmpty())
+    {
+      return false;
+    }
 
-  const VPath vpath(relative_path);
-  if (!ao_app->get_image_suffix(vpath).isEmpty())
-  {
-    // Already available locally or in the webcache.
-    return false;
+    const QString lowerPath = QFileInfo(relative_path).suffix().isEmpty()
+        ? ao_app->webcache()->requestAsset(AssetClass::Background, relative_path)
+        : ao_app->webcache()->requestExact(relative_path);
+    if (!lowerPath.isEmpty())
+    {
+      m_pending_position = p_position;
+      m_pending_desk = p_desk;
+      m_pending_metadata_path.clear();
+      m_pending_path = lowerPath;
+      return true;
+    }
   }
-
-  const QString lowerPath = QFileInfo(relative_path).suffix().isEmpty()
-      ? ao_app->webcache()->requestAsset(AssetClass::Background, relative_path)
-      : ao_app->webcache()->requestExact(relative_path);
-  if (lowerPath.isEmpty())
-  {
-    return false;
-  }
-
-  m_pending_position = p_position;
-  m_pending_desk = p_desk;
-  m_pending_path = lowerPath;
-  return true;
+  return false;
 }
 
 void BackgroundLayer::load_image(QString p_position, bool p_desk)
@@ -238,14 +251,13 @@ void BackgroundLayer::load_image(QString p_position, bool p_desk)
            << " desk:" << p_desk;
 #endif
 
-  const QString relative_path = ao_app->get_pos_path(p_position, p_desk);
   QString resolved;
-  if (!relative_path.isEmpty())
+  for (const VPath &path : ao_app->get_pos_paths(p_position, p_desk))
   {
-    resolved = ao_app->get_real_path(VPath(relative_path));
-    if (resolved.isEmpty())
+    resolved = resolve_image(path);
+    if (!resolved.isEmpty())
     {
-      resolved = ao_app->get_image_suffix(VPath(relative_path));
+      break;
     }
   }
 
@@ -255,6 +267,15 @@ void BackgroundLayer::load_image(QString p_position, bool p_desk)
     {
       // Keep the current image while the download runs.
       return;
+    }
+
+    for (const VPath &path : ao_app->get_pos_paths(p_position, p_desk))
+    {
+      resolved = resolve_image(path);
+      if (!resolved.isEmpty())
+      {
+        break;
+      }
     }
   }
 
@@ -269,6 +290,25 @@ void BackgroundLayer::load_image(QString p_position, bool p_desk)
 
 void BackgroundLayer::on_webcache_file_downloaded(const QString &relativePath)
 {
+  if (consume_animation_metadata(relativePath))
+  {
+    last_path.clear();
+    load_image(m_pending_position, m_pending_desk);
+    return;
+  }
+
+  const QString design_path = QDir::cleanPath(
+      ao_app->get_background_path("design.ini").toQString()).toLower();
+  if (relativePath == design_path)
+  {
+    if (!m_pending_position.isEmpty())
+    {
+      last_path.clear();
+      load_image(m_pending_position, m_pending_desk);
+    }
+    return;
+  }
+
   if (relativePath != m_pending_path)
   {
     return;
@@ -277,11 +317,16 @@ void BackgroundLayer::on_webcache_file_downloaded(const QString &relativePath)
   const QString position = m_pending_position;
   const bool desk = m_pending_desk;
   m_pending_path.clear();
+  request_animation_metadata(relativePath);
   load_image(position, desk);
 }
 
 void BackgroundLayer::on_webcache_download_failed(const QString &relativePath)
 {
+  if (consume_animation_metadata(relativePath))
+  {
+    return;
+  }
   if (relativePath != m_pending_path)
   {
     return;
@@ -408,6 +453,19 @@ void CharLayer::on_webcache_file_downloaded(const QString &relativePath)
   {
     return;
   }
+  if (relativePath.endsWith(".ini"))
+  {
+    last_path.clear();
+  }
+  else
+  {
+    const QString metadata_path =
+        ao_app->webcache()->requestExact(relativePath + ".ini");
+    if (!metadata_path.isEmpty())
+    {
+      m_pending_paths.insert(metadata_path);
+    }
+  }
   if (m_reload_on_finish)
   {
     load_image(m_request_filename, m_request_char, duration, m_request_preanim);
@@ -417,6 +475,10 @@ void CharLayer::on_webcache_file_downloaded(const QString &relativePath)
 void CharLayer::on_webcache_download_failed(const QString &relativePath)
 {
   if (!m_pending_paths.remove(relativePath))
+  {
+    return;
+  }
+  if (relativePath.endsWith(".ini"))
   {
     return;
   }
@@ -458,6 +520,7 @@ bool SplashLayer::download_image(QString p_filename, QString p_charname,
         ao_app->webcache()->requestAsset(AssetClass::Emote, path.toQString());
     if (!lowerPath.isEmpty())
     {
+      m_pending_metadata_path.clear();
       m_pending_path = lowerPath;
       return true;
     }
@@ -483,11 +546,21 @@ void SplashLayer::load_image(QString p_filename, QString p_charname,
 
 void SplashLayer::on_webcache_file_downloaded(const QString &relativePath)
 {
+  if (consume_animation_metadata(relativePath))
+  {
+    if (m_reload_on_finish)
+    {
+      last_path.clear();
+      load_image(m_pending_filename, m_pending_charname, m_pending_miscname);
+    }
+    return;
+  }
   if (relativePath != m_pending_path || m_pending_path.isEmpty())
   {
     return;
   }
   m_pending_path.clear();
+  request_animation_metadata(relativePath);
   if (!m_reload_on_finish)
   {
     return;
@@ -497,6 +570,10 @@ void SplashLayer::on_webcache_file_downloaded(const QString &relativePath)
 
 void SplashLayer::on_webcache_download_failed(const QString &relativePath)
 {
+  if (consume_animation_metadata(relativePath))
+  {
+    return;
+  }
   if (relativePath != m_pending_path || m_pending_path.isEmpty())
   {
     return;
@@ -605,6 +682,7 @@ void StickerLayer::load_image(QString p_charname)
           ao_app->webcache()->requestAsset(AssetClass::Emote, path.toQString());
       if (!lowerPath.isEmpty())
       {
+        m_pending_metadata_path.clear();
         m_pending_path = lowerPath;
         return;
       }
@@ -617,16 +695,27 @@ void StickerLayer::load_image(QString p_charname)
 
 void StickerLayer::on_webcache_file_downloaded(const QString &relativePath)
 {
+  if (consume_animation_metadata(relativePath))
+  {
+    last_path.clear();
+    load_image(m_pending_charname);
+    return;
+  }
   if (relativePath != m_pending_path || m_pending_path.isEmpty())
   {
     return;
   }
   m_pending_path.clear();
+  request_animation_metadata(relativePath);
   load_image(m_pending_charname);
 }
 
 void StickerLayer::on_webcache_download_failed(const QString &relativePath)
 {
+  if (consume_animation_metadata(relativePath))
+  {
+    return;
+  }
   if (relativePath != m_pending_path || m_pending_path.isEmpty())
   {
     return;
@@ -644,6 +733,27 @@ void CharLayer::start_playback(QString p_image)
   else // Use default ini FX
     load_effects();
   play();
+}
+
+void AOLayer::request_animation_metadata(const QString &relativePath)
+{
+  m_pending_metadata_path.clear();
+  if (!relativePath.endsWith(".ini"))
+  {
+    m_pending_metadata_path =
+        ao_app->webcache()->requestExact(relativePath + ".ini");
+  }
+}
+
+bool AOLayer::consume_animation_metadata(const QString &relativePath)
+{
+  if (m_pending_metadata_path.isEmpty()
+      || m_pending_metadata_path != relativePath)
+  {
+    return false;
+  }
+  m_pending_metadata_path.clear();
+  return true;
 }
 
 void AOLayer::start_playback(QString p_image)
