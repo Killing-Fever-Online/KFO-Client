@@ -1,8 +1,6 @@
 #ifndef DEMOSERVER_H
 #define DEMOSERVER_H
 
-#include "aopacket.h"
-
 #include <QDebug>
 #include <QObject>
 #include <QQueue>
@@ -11,6 +9,7 @@
 #include <QTimer>
 #include <QFileDialog>
 #include <QMessageBox>
+#include <QStringList>
 
 class DemoServer : public QObject
 {
@@ -26,7 +25,7 @@ public:
     void open_file();
 
 private:
-    void handle_packet(AOPacket *packet);
+    void handle_packet(const QString &header, const QStringList &contents);
     void load_demo(QString filename);
     void reset_state();
 

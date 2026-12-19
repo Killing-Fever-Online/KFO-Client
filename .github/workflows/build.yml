@@ -58,7 +58,7 @@ jobs:
         if: matrix.platform == 'windows'
         uses: microsoft/setup-msbuild@v2
 
-      - uses: jurplel/install-qt-action@v4
+      - uses: jurplel/install-qt-action@v4.5.0
         id: qt
         with:
           version: ${{ matrix.version }}
@@ -305,6 +305,13 @@ jobs:
         if: matrix.platform == 'macos'
         shell: bash
         run: cmake --build build --config Release --parallel
+
+      # ----------------------------------------------------------------
+      # Wire conformance: pin the AO spec frames and the KFO JSON forms.
+      # ----------------------------------------------------------------
+      - name: Run wire tests (ctest)
+        shell: bash
+        run: ctest --test-dir build -C Release --output-on-failure
 
       - name: Flatten Windows output
         if: matrix.platform == 'windows'

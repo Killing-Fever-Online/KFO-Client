@@ -2,7 +2,7 @@
 #define AOAPPLICATION_H
 
 #include "widgets/aooptionsdialog.h"
-#include "aopacket.h"
+#include "network/aolib_core.h"
 #include "datatypes.h"
 #include "demoserver.h"
 #include "discord_rich_presence.h"
@@ -91,9 +91,17 @@ public:
   void construct_courtroom();
   void destruct_courtroom();
 
-  void server_packet_received(AOPacket *p_packet);
+  // Wire the aolib bridge to the packet handlers (called once after the
+  // network manager exists). See CUSTOM_PACKETS.md for how packets flow.
+  void register_packet_handlers();
+  void handle_sc_packet(const aolib::SC &sc);
+  void handle_pu_packet(const aolib::PU &pu);
 
-  void send_server_packet(AOPacket *p_packet);
+  // Typed send path: spec packets encode to the session's wire form, and
+  // custom packets go through the KFO registry (JSON-synced with the server).
+  kfo::AoBridge &bridge();
+  void send_packet(const aolib::Outgoing &p);
+  void send_custom(const std::string &header, const nlohmann::json &payload);
 
   void call_settings_menu(int initial_tab);
   void call_announce_menu(Courtroom *court);

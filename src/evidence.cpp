@@ -437,9 +437,13 @@ void Courtroom::on_evidence_clicked(int p_id)
   int f_real_id = p_id + max_evidence_on_page * current_evidence_page;
 
   if (f_real_id == local_evidence_list.size()) {
-    if (current_evidence_global)
-      ao_app->send_server_packet(
-          new AOPacket("PE", {"<name>", "<description>", "empty.png"}));
+    if (current_evidence_global) {
+      aolib::PE pe;
+      pe.name = "<name>";
+      pe.description = "<description>";
+      pe.image = "empty.png";
+      ao_app->send_packet(pe);
+    }
     else {
       evi_type f_evi;
       f_evi.name = "<name>";
@@ -573,9 +577,11 @@ void Courtroom::on_evidence_present_clicked()
 void Courtroom::on_evidence_delete_clicked()
 {
   evidence_close();
-  if (current_evidence_global)
-    ao_app->send_server_packet(
-        new AOPacket("DE", {QString::number(current_evidence)}));
+  if (current_evidence_global) {
+    aolib::DE de;
+    de.id = current_evidence;
+    ao_app->send_packet(de);
+  }
   else {
     local_evidence_list.remove(current_evidence);
     private_evidence_list = local_evidence_list;
@@ -638,7 +644,12 @@ void Courtroom::on_evidence_ok_clicked()
       f_contents.append(ui_evidence_description->toPlainText());
       f_contents.append(ui_evidence_image_name->text());
 
-      ao_app->send_server_packet(new AOPacket("EE", f_contents));
+      aolib::EE ee;
+      ee.id = f_contents.at(0).toInt();
+      ee.name = f_contents.at(1).toStdString();
+      ee.description = f_contents.at(2).toStdString();
+      ee.image = f_contents.at(3).toStdString();
+      ao_app->send_packet(ee);
     }
     else {
       f_evi.name = ui_evidence_name->text();
@@ -678,7 +689,11 @@ void Courtroom::on_evidence_transfer_clicked()
     f_contents.append(f_evi.image);
 
     name = f_evi.name;
-    ao_app->send_server_packet(new AOPacket("PE", f_contents));
+    aolib::PE pe;
+    pe.name = f_contents.at(0).toStdString();
+    pe.description = f_contents.at(1).toStdString();
+    pe.image = f_contents.at(2).toStdString();
+    ao_app->send_packet(pe);
   }
   else // Transfer global evidence to private
   {

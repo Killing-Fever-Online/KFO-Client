@@ -2,7 +2,7 @@
 #define NETWORKMANAGER_H
 
 #include "aoapplication.h"
-#include "aopacket.h"
+#include "network/aolib_core.h"
 
 #include <QDateTime>
 #include <QDnsLookup>
@@ -13,6 +13,7 @@
 #include <QTimer>
 
 #include <cstring>
+#include <memory>
 
 enum MSDocumentType {
   PrivacyPolicy,
@@ -68,8 +69,16 @@ private:
   // Raw TCP bytes, kept undecoded until a complete '%'-terminated packet is
   // available so multi-byte UTF-8 characters survive chunk boundaries.
   QByteArray tcp_buffer;
-  bool partial_packet = false;
-  QString temp_packet = "";
+
+  // Complete-frame buffer fed to the aolib bridge. Fanta frames end with '%',
+  // JSON frames end with a newline; anything without a terminator stays here.
+  std::string recv_buffer_;
+
+  // aolib session bridge: encodes/decodes every frame (see CUSTOM_PACKETS.md).
+  std::unique_ptr<kfo::AoBridge> bridge_;
+
+  // Optional observer for every raw inbound frame (demo logging, debug).
+  std::function<void(const std::string&)> raw_frame_hook_;
 
   unsigned int s_decryptor = 5;
 
@@ -91,6 +100,13 @@ public:
 
   void set_character_id(int p_id) { character_id = p_id; }
   qint64 last_ping_latency() const { return last_latency_ms; }
+
+  // The aolib bridge: typed sends and frame dispatch go through here.
+  kfo::AoBridge &bridge() { return *bridge_; }
+  void set_raw_frame_hook(std::function<void(const std::string &)> h) {
+    raw_frame_hook_ = std::move(h);
+  }
+  void handle_inbound_bytes(const std::string &bytes);
 
   ////// Streaming variables //////
   QImage streamed_image;

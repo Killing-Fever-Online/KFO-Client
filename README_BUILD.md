@@ -40,6 +40,41 @@ This should fetch all the required dependencies automatically.
 
 #### Other Linux
 
+
+### aolib-cpp (the AO2 protocol library)
+
+The client speaks the AO2 wire through **aolib-cpp** (see
+[CUSTOM_PACKETS.md](CUSTOM_PACKETS.md)). This repository vendors it as a
+git submodule at `lib/aolib`, pinned to the `v2.6.8` release tag, and links
+the `aolib-cpp` static library via `add_subdirectory(lib/aolib/cpp)`.
+
+Anyone else can use aolib-cpp from CMake right now, two ways — both
+CI-verified by the library's own pipeline:
+
+**Option A — point CMake straight at GitHub (zero setup):**
+
+```cmake
+include(FetchContent)
+FetchContent_Declare(aolib
+    URL https://github.com/AO-Underground/aolib/archive/refs/tags/v2.6.8.tar.gz
+    SOURCE_SUBDIR cpp)
+FetchContent_MakeAvailable(aolib)
+target_link_libraries(your_app PRIVATE aolib-cpp)
+```
+
+**Option B — install it like a real CMake package:**
+
+```sh
+cmake -S cpp -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+cmake --install build --prefix /wherever
+```
+
+```cmake
+find_package(aolib CONFIG REQUIRED)
+target_link_libraries(your_app PRIVATE aolib::aolib)
+```
+
 With some tweaks to the ubuntu script, it shouldn't be a big hassle to compile it on a modern linux. Look in the script and see what you may have to modify.
 
 ### How to build statically (the hard way)
