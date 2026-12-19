@@ -6,15 +6,24 @@
 #include "lobby.h"
 #include "options.h"
 
+#include <QAbstractButton>
+#include <QAbstractItemView>
+#include <QAbstractSlider>
+#include <QAbstractSpinBox>
 #include <QApplication>
 #include <QCheckBox>
 #include <QCloseEvent>
+#include <QComboBox>
 #include <QDoubleSpinBox>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFont>
+#include <QHeaderView>
 #include <QIcon>
 #include <QKeySequence>
+#include <QLineEdit>
+#include <QMenu>
 #include <QMouseEvent>
 #include <QLabel>
 #include <QMessageBox>
@@ -23,10 +32,15 @@
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QSpinBox>
+#include <QSplitter>
 #include <QStyle>
 #include <QStyleOptionSlider>
+#include <QToolButton>
+#include <QTreeWidget>
 #include <QUiLoader>
 #include <QVBoxLayout>
+#include <QWidgetAction>
+#include <algorithm>
 #include <climits>
 
 #define FROM_UI(type, name) ui_##name = findChild<type *>(#name)
@@ -48,7 +62,10 @@ DemoControlWindow::DemoControlWindow(QWidget *parent) : QDialog(parent)
   auto *layout = new QVBoxLayout(this);
   layout->setContentsMargins(0, 0, 0, 0);
   layout->addWidget(m_ui);
+  resize(1060, 224);
 
+  FROM_UI(QWidget, controls_panel);
+  FROM_UI(QSplitter, main_splitter);
   FROM_UI(QLabel, file_label);
   FROM_UI(QLabel, state_label);
   FROM_UI(QSlider, timeline_slider);
@@ -69,8 +86,18 @@ DemoControlWindow::DemoControlWindow(QWidget *parent) : QDialog(parent)
   FROM_UI(QSpinBox, min_wait_spin);
   FROM_UI(QCheckBox, skip_chat_queue_check);
   FROM_UI(QCheckBox, loop_check);
+  FROM_UI(QLabel, bookmark_count_label);
+  FROM_UI(QLabel, bookmark_empty_label);
+  FROM_UI(QToolButton, bookmark_filter_button);
+  FROM_UI(QTreeWidget, bookmark_list);
 
   setupIcons();
+  setupBookmarkWidgets();
+  if (ui_main_splitter) {
+    ui_main_splitter->setStretchFactor(0, 0);
+    ui_main_splitter->setStretchFactor(1, 1);
+    ui_main_splitter->setSizes({740, 300});
+  }
   ui_timeline_slider->setTracking(false);
   ui_timeline_slider->installEventFilter(this);
   ui_speed_spin->setToolTip(
@@ -142,16 +169,22 @@ DemoControlWindow::DemoControlWindow(QWidget *parent) : QDialog(parent)
       m_player->setLoopEnabled(checked);
   });
 
+  auto createTransportShortcut = [this](const QKeySequence &sequence) {
+    QWidget *parent = ui_controls_panel ? ui_controls_panel : this;
+    auto *shortcut = new QShortcut(sequence, parent);
+    shortcut->setContext(Qt::WidgetWithChildrenShortcut);
+    return shortcut;
+  };
   auto *toggleShortcut =
-      new QShortcut(QKeySequence(Qt::Key_Space), this);
+      createTransportShortcut(QKeySequence(Qt::Key_Space));
   connect(toggleShortcut, &QShortcut::activated, this,
           &DemoControlWindow::onPlayPauseClicked);
   auto *stepBackShortcut =
-      new QShortcut(QKeySequence(Qt::Key_Left), this);
+      createTransportShortcut(QKeySequence(Qt::Key_Left));
   connect(stepBackShortcut, &QShortcut::activated, this,
           &DemoControlWindow::onStepBackClicked);
   auto *stepForwardShortcut =
-      new QShortcut(QKeySequence(Qt::Key_Right), this);
+      createTransportShortcut(QKeySequence(Qt::Key_Right));
   connect(stepForwardShortcut, &QShortcut::activated, this,
           &DemoControlWindow::onStepForwardClicked);
   auto *loadShortcut =
@@ -165,17 +198,48 @@ DemoControlWindow::DemoControlWindow(QWidget *parent) : QDialog(parent)
       m_player->reload();
   });
   auto *fasterShortcut =
-      new QShortcut(QKeySequence(Qt::Key_Plus), this);
+      createTransportShortcut(QKeySequence(Qt::Key_Plus));
   connect(fasterShortcut, &QShortcut::activated, this, [this]() {
     if (m_player)
       m_player->setSpeed(m_player->speed() * 1.25);
   });
   auto *slowerShortcut =
-      new QShortcut(QKeySequence(Qt::Key_Minus), this);
+      createTransportShortcut(QKeySequence(Qt::Key_Minus));
   connect(slowerShortcut, &QShortcut::activated, this, [this]() {
     if (m_player)
       m_player->setSpeed(m_player->speed() / 1.25);
   });
+
+  const auto updateTransportShortcuts =
+      [this, toggleShortcut, stepBackShortcut, stepForwardShortcut,
+       fasterShortcut, slowerShortcut]() {
+        QWidget *focus = QApplication::focusWidget();
+        const bool withinWindow =
+            focus && (focus == this || isAncestorOf(focus));
+        const bool buttonFocus =
+            withinWindow && qobject_cast<QAbstractButton *>(focus);
+        const bool fieldFocus =
+            withinWindow &&
+            (qobject_cast<QAbstractSpinBox *>(focus) ||
+             qobject_cast<QAbstractSlider *>(focus) ||
+             qobject_cast<QAbstractItemView *>(focus) ||
+             qobject_cast<QComboBox *>(focus) ||
+             qobject_cast<QLineEdit *>(focus));
+        const bool textFieldFocus =
+            withinWindow && (qobject_cast<QAbstractSpinBox *>(focus) ||
+                             qobject_cast<QLineEdit *>(focus));
+        toggleShortcut->setEnabled(!(buttonFocus || fieldFocus));
+        stepBackShortcut->setEnabled(!fieldFocus);
+        stepForwardShortcut->setEnabled(!fieldFocus);
+        fasterShortcut->setEnabled(!textFieldFocus);
+        slowerShortcut->setEnabled(!textFieldFocus);
+      };
+  connect(qApp, &QApplication::focusChanged, this,
+          [updateTransportShortcuts](QWidget *, QWidget *) {
+            updateTransportShortcuts();
+          });
+  updateTransportShortcuts();
+
   m_refreshTimer.setInterval(100);
   connect(&m_refreshTimer, &QTimer::timeout, this,
           &DemoControlWindow::refreshPosition);
@@ -228,6 +292,8 @@ void DemoControlWindow::setPlayer(DemoPlayer *player)
 
   connect(m_player, &DemoPlayer::fileLoaded, this,
           &DemoControlWindow::onFileLoaded);
+  connect(m_player, &DemoPlayer::bookmarksChanged, this,
+          &DemoControlWindow::rebuildBookmarkList);
   connect(m_player, &DemoPlayer::stateChanged, this,
           &DemoControlWindow::onStateChanged);
   connect(m_player, &DemoPlayer::positionChanged, this,
@@ -270,6 +336,7 @@ void DemoControlWindow::setPlayer(DemoPlayer *player)
     updateFileLabel();
     updateStateWidgets();
     refreshPosition();
+    rebuildBookmarkList();
   } else {
     disableControls();
   }
@@ -350,6 +417,257 @@ void DemoControlWindow::setupIcons()
   ui_step_forward_button->setIcon(s->standardIcon(QStyle::SP_MediaSeekForward));
   ui_skip_wait_button->setIcon(s->standardIcon(QStyle::SP_MediaSkipForward));
   ui_play_pause_button->setIcon(s->standardIcon(QStyle::SP_MediaPlay));
+}
+
+void DemoControlWindow::setupBookmarkWidgets()
+{
+  if (!ui_bookmark_list || !ui_bookmark_count_label ||
+      !ui_bookmark_empty_label || !ui_bookmark_filter_button) {
+    return;
+  }
+
+  ui_bookmark_list->setColumnCount(4);
+  ui_bookmark_list->setHeaderLabels(
+      {QString(), tr("Time"), tr("Type"), tr("Bookmark")});
+  ui_bookmark_list->setRootIsDecorated(false);
+  ui_bookmark_list->setUniformRowHeights(false);
+  ui_bookmark_list->setWordWrap(true);
+  ui_bookmark_list->setItemsExpandable(false);
+  ui_bookmark_list->setSelectionMode(QAbstractItemView::SingleSelection);
+  ui_bookmark_list->setEditTriggers(QAbstractItemView::NoEditTriggers);
+  ui_bookmark_list->setIconSize(QSize(14, 14));
+  ui_bookmark_list->setAccessibleName(tr("Demo bookmarks"));
+
+  QHeaderView *header = ui_bookmark_list->header();
+  header->setSectionResizeMode(0, QHeaderView::Fixed);
+  header->resizeSection(0, 26);
+  header->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+  header->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+  header->setSectionResizeMode(3, QHeaderView::Stretch);
+
+  auto *menu = new QMenu(ui_bookmark_filter_button);
+  auto addFilter = [menu](const QString &label) {
+    auto *checkBox = new QCheckBox(label);
+    checkBox->setChecked(true);
+    auto *action = new QWidgetAction(menu);
+    action->setDefaultWidget(checkBox);
+    menu->addAction(action);
+    return checkBox;
+  };
+  m_music_filter_check = addFilter(tr("Music"));
+  m_shout_filter_check = addFilter(tr("Shouts"));
+  m_judge_filter_check = addFilter(tr("Judge Buttons"));
+  connect(m_music_filter_check, &QCheckBox::toggled, this,
+          [this](bool checked) {
+            m_showMusic = checked;
+            rebuildBookmarkList();
+          });
+  connect(m_shout_filter_check, &QCheckBox::toggled, this,
+          [this](bool checked) {
+            m_showShouts = checked;
+            rebuildBookmarkList();
+          });
+  connect(m_judge_filter_check, &QCheckBox::toggled, this,
+          [this](bool checked) {
+            m_showJudgeButtons = checked;
+            rebuildBookmarkList();
+          });
+
+  ui_bookmark_filter_button->setMenu(menu);
+  ui_bookmark_filter_button->setPopupMode(QToolButton::InstantPopup);
+  ui_bookmark_filter_button->setToolTip(
+      tr("Choose which bookmark types are shown."));
+  ui_bookmark_filter_button->setAccessibleName(tr("Bookmark filters"));
+  ui_bookmark_empty_label->setAlignment(Qt::AlignCenter);
+  ui_bookmark_empty_label->setWordWrap(true);
+
+  connect(ui_bookmark_list, &QTreeWidget::itemClicked, this,
+          &DemoControlWindow::onBookmarkActivated);
+  connect(ui_bookmark_list, &QTreeWidget::itemActivated, this,
+          &DemoControlWindow::onBookmarkActivated);
+
+  rebuildBookmarkList();
+}
+
+bool DemoControlWindow::isBookmarkKindShown(DemoBookmark::Kind kind) const
+{
+  switch (kind) {
+  case DemoBookmark::Kind::Music:
+    return m_showMusic;
+  case DemoBookmark::Kind::Shout:
+    return m_showShouts;
+  case DemoBookmark::Kind::JudgeButton:
+    return m_showJudgeButtons;
+  }
+  return false;
+}
+
+QString DemoControlWindow::bookmarkKindLabel(DemoBookmark::Kind kind) const
+{
+  switch (kind) {
+  case DemoBookmark::Kind::Music:
+    return tr("Music");
+  case DemoBookmark::Kind::Shout:
+    return tr("Shout");
+  case DemoBookmark::Kind::JudgeButton:
+    return tr("Judge");
+  }
+  return QString();
+}
+
+void DemoControlWindow::setBookmarkItemCurrent(QTreeWidgetItem *item,
+                                               bool current)
+{
+  if (!item)
+    return;
+
+  const QIcon marker =
+      current ? style()->standardIcon(QStyle::SP_MediaPlay) : QIcon();
+  item->setIcon(0, marker);
+  QFont font = item->font(3);
+  font.setBold(current);
+  item->setFont(3, font);
+}
+
+void DemoControlWindow::rebuildBookmarkList()
+{
+  if (!ui_bookmark_list || !ui_bookmark_count_label ||
+      !ui_bookmark_empty_label || !ui_bookmark_filter_button) {
+    m_currentBookmarkItem = nullptr;
+    return;
+  }
+
+  m_currentBookmarkItem = nullptr;
+  ui_bookmark_list->clear();
+
+  int musicCount = 0;
+  int shoutCount = 0;
+  int judgeCount = 0;
+  int visibleCount = 0;
+  const QList<DemoBookmark> emptyBookmarks;
+  const QList<DemoBookmark> &bookmarks =
+      (m_player && m_player->hasFile()) ? m_player->bookmarks()
+                                        : emptyBookmarks;
+  for (const DemoBookmark &bookmark : bookmarks) {
+    switch (bookmark.kind) {
+    case DemoBookmark::Kind::Music:
+      ++musicCount;
+      break;
+    case DemoBookmark::Kind::Shout:
+      ++shoutCount;
+      break;
+    case DemoBookmark::Kind::JudgeButton:
+      ++judgeCount;
+      break;
+    }
+    if (!isBookmarkKindShown(bookmark.kind))
+      continue;
+
+    auto *item = new QTreeWidgetItem(ui_bookmark_list);
+    item->setData(0, Qt::UserRole, bookmark.timeMs);
+    item->setData(0, Qt::UserRole + 1, static_cast<int>(bookmark.kind));
+    item->setText(1, formatBookmarkTime(bookmark.timeMs));
+    item->setText(2, bookmarkKindLabel(bookmark.kind));
+    item->setText(3, bookmark.title);
+    item->setToolTip(3, bookmark.title);
+    const int lineCount =
+        bookmark.title.count(QLatin1Char('\n')) + 1;
+    const int rowHeight = (std::max)(
+        32, lineCount * fontMetrics().lineSpacing() + 8);
+    item->setSizeHint(0, QSize(0, rowHeight));
+    ++visibleCount;
+  }
+
+  auto setFilterLabel = [](QCheckBox *checkBox, const QString &label,
+                           int count) {
+    if (!checkBox)
+      return;
+    const QString text = QStringLiteral("%1 (%2)").arg(label).arg(count);
+    checkBox->setText(text);
+    checkBox->setAccessibleName(text);
+  };
+  setFilterLabel(m_music_filter_check, tr("Music"), musicCount);
+  setFilterLabel(m_shout_filter_check, tr("Shouts"), shoutCount);
+  setFilterLabel(m_judge_filter_check, tr("Judge Buttons"), judgeCount);
+
+  const bool loaded = m_player && m_player->hasFile();
+  const int totalCount = bookmarks.size();
+  if (!loaded)
+    ui_bookmark_empty_label->setText(tr("Load a demo to see its bookmarks."));
+  else if (totalCount == 0)
+    ui_bookmark_empty_label->setText(tr("No bookmarks in this demo."));
+  else
+    ui_bookmark_empty_label->setText(
+        tr("No bookmarks match the selected filters."));
+
+  ui_bookmark_list->setVisible(visibleCount > 0);
+  ui_bookmark_empty_label->setVisible(visibleCount == 0);
+  ui_bookmark_filter_button->setEnabled(loaded && totalCount > 0);
+
+  if (!loaded)
+    ui_bookmark_count_label->setText(tr("0 bookmarks"));
+  else if (visibleCount == totalCount) {
+    ui_bookmark_count_label->setText(
+        totalCount == 1 ? tr("1 bookmark")
+                        : tr("%1 bookmarks").arg(totalCount));
+  } else {
+    ui_bookmark_count_label->setText(
+        tr("%1 of %2 shown").arg(visibleCount).arg(totalCount));
+  }
+
+  updateCurrentBookmark(false);
+}
+
+void DemoControlWindow::updateCurrentBookmark(bool allowScroll)
+{
+  if (!m_player || !m_player->hasFile() || !ui_bookmark_list) {
+    if (m_currentBookmarkItem) {
+      setBookmarkItemCurrent(m_currentBookmarkItem, false);
+      m_currentBookmarkItem = nullptr;
+    }
+    return;
+  }
+
+  QTreeWidgetItem *candidate = nullptr;
+  const qint64 position = m_player->positionMs();
+  const int count = ui_bookmark_list->topLevelItemCount();
+  for (int i = 0; i < count; ++i) {
+    QTreeWidgetItem *item = ui_bookmark_list->topLevelItem(i);
+    bool ok = false;
+    const qint64 time = item->data(0, Qt::UserRole).toLongLong(&ok);
+    if (!ok)
+      continue;
+    if (time <= position)
+      candidate = item;
+    else
+      break;
+  }
+
+  if (candidate == m_currentBookmarkItem)
+    return;
+
+  if (m_currentBookmarkItem)
+    setBookmarkItemCurrent(m_currentBookmarkItem, false);
+  m_currentBookmarkItem = candidate;
+  if (m_currentBookmarkItem) {
+    setBookmarkItemCurrent(m_currentBookmarkItem, true);
+    if (allowScroll && !ui_bookmark_list->hasFocus()) {
+      ui_bookmark_list->scrollToItem(m_currentBookmarkItem,
+                                     QAbstractItemView::EnsureVisible);
+    }
+  }
+}
+
+void DemoControlWindow::onBookmarkActivated(QTreeWidgetItem *item, int)
+{
+  if (!item || !m_player || !m_player->hasFile())
+    return;
+
+  bool ok = false;
+  const qint64 time = item->data(0, Qt::UserRole).toLongLong(&ok);
+  if (!ok)
+    return;
+  m_player->seekToBookmarkMs(time);
 }
 
 void DemoControlWindow::syncControls()
@@ -433,6 +751,7 @@ void DemoControlWindow::disableControls()
     ui_timeline_slider->setRange(0, 0);
     ui_timeline_slider->setValue(0);
   }
+  rebuildBookmarkList();
 }
 
 QString DemoControlWindow::stateText(DemoPlayer::State state)
@@ -466,6 +785,27 @@ QString DemoControlWindow::formatTime(qint64 ms)
   return QStringLiteral("%1:%2")
       .arg(minutes)
       .arg(seconds, 2, 10, QLatin1Char('0'));
+}
+
+QString DemoControlWindow::formatBookmarkTime(qint64 ms)
+{
+  ms = qMax<qint64>(0, ms);
+  const qint64 totalSeconds = ms / 1000;
+  const qint64 hours = totalSeconds / 3600;
+  const qint64 minutes = (totalSeconds % 3600) / 60;
+  const qint64 seconds = totalSeconds % 60;
+  const qint64 milliseconds = ms % 1000;
+  if (hours > 0) {
+    return QStringLiteral("%1:%2:%3.%4")
+        .arg(hours)
+        .arg(minutes, 2, 10, QLatin1Char('0'))
+        .arg(seconds, 2, 10, QLatin1Char('0'))
+        .arg(milliseconds, 3, 10, QLatin1Char('0'));
+  }
+  return QStringLiteral("%1:%2.%3")
+      .arg(minutes, 2, 10, QLatin1Char('0'))
+      .arg(seconds, 2, 10, QLatin1Char('0'))
+      .arg(milliseconds, 3, 10, QLatin1Char('0'));
 }
 
 void DemoControlWindow::updateFileLabel()
@@ -517,6 +857,7 @@ void DemoControlWindow::refreshPosition()
   ui_step_back_button->setEnabled(m_player->positionMs() > 0);
   ui_step_forward_button->setEnabled(
       m_player->state() != DemoPlayer::State::Finished);
+  updateCurrentBookmark(true);
 }
 
 void DemoControlWindow::onLoadClicked()
@@ -582,6 +923,7 @@ void DemoControlWindow::onFileLoaded(const QString &, int eventCount,
   ui_total_label->setText(formatTime(totalMs));
   updateStatus(0, eventCount);
   updateStateWidgets();
+  rebuildBookmarkList();
 }
 
 void DemoControlWindow::onStateChanged(DemoPlayer::State)

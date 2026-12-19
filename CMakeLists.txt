@@ -44,6 +44,7 @@ qt_add_executable(Attorney_Online
   src/courtroom.h
   src/datatypes.h
   src/debug_functions.h
+  src/demobookmark.h
   src/demoplayer.h
   src/demoserver.h
   src/demosnapshot.h
@@ -94,6 +95,7 @@ src/aoapplication.cpp
   src/chatlogpiece.cpp
   src/courtroom.cpp
   src/debug_functions.cpp
+  src/demobookmark.cpp
   src/demoplayer.cpp
   src/demoserver.cpp
   src/demosnapshot.cpp

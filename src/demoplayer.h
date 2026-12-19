@@ -1,6 +1,7 @@
 #ifndef DEMOPLAYER_H
 #define DEMOPLAYER_H
 
+#include "demobookmark.h"
 #include "demosnapshot.h"
 
 #include <QElapsedTimer>
@@ -29,6 +30,7 @@ public:
   QString authPacket() const { return m_authPacket; }
   int characterCount() const { return m_characterCount; }
   bool hasFile() const { return m_loaded; }
+  const QList<DemoBookmark> &bookmarks() const { return m_bookmarks; }
 
   State state() const { return m_state; }
   qint64 totalMs() const { return m_totalMs; }
@@ -65,6 +67,7 @@ public slots:
   void onChatMessageFinished();
   void setSkipChatQueueEnabled(bool enabled);
   void seekToMs(qint64 targetMs);
+  void seekToBookmarkMs(qint64 targetMs);
 
 signals:
   void packetReady(const QString &packet);
@@ -73,6 +76,7 @@ signals:
   void resetClientRequested();
   void snapshotRestoreRequested(const DemoSnapshot &snapshot);
   void fileLoaded(const QString &fileName, int eventCount, qint64 totalMs);
+  void bookmarksChanged();
   void stateChanged(DemoPlayer::State state);
   void positionChanged(qint64 positionMs, qint64 totalMs);
   void eventChanged(int index, int count);
@@ -89,6 +93,8 @@ private slots:
   void onWaitTimeout();
 
 private:
+  enum class SeekMode { Exclusive, Inclusive };
+
   void resetPlaybackState();
   void schedulePlayback();
   qint64 upcomingWaitTotalMs(int startIndex) const;
@@ -101,12 +107,14 @@ private:
   void emitPosition();
   void sendPacket(const QString &packet);
   void setCurrentPacket(const QString &packet);
-  void seekToMsInternal(qint64 targetMs, bool resumePlayback);
+  void seekToMsInternal(qint64 targetMs, bool resumePlayback,
+                        SeekMode seekMode = SeekMode::Exclusive);
   DemoSnapshot buildSnapshot(int eventCount, qint64 partialWaitLogicalMs) const;
   void requestSkipChatQueue();
   qint64 waitConsumedMs() const;
 
   QList<Event> m_events;
+  QList<DemoBookmark> m_bookmarks;
   QString m_fileName;
   QString m_authPacket = QStringLiteral("SC#%");
   QString m_currentHeader;

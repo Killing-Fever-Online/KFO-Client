@@ -114,16 +114,21 @@ DemoPlayer::DemoPlayer(QObject *parent) : QObject(parent)
 
 bool DemoPlayer::loadFile(const QString &filename)
 {
-  if (filename.isEmpty()) {
-    emit error(tr("No demo file selected."));
+  const auto failLoad = [this](const QString &message) {
+    if (!m_bookmarks.isEmpty()) {
+      m_bookmarks.clear();
+      emit bookmarksChanged();
+    }
+    emit error(message);
     return false;
-  }
+  };
+
+  if (filename.isEmpty())
+    return failLoad(tr("No demo file selected."));
 
   QStringList lines = readDemoLines(filename);
-  if (lines.isEmpty()) {
-    emit error(tr("Could not read demo file: %1").arg(filename));
-    return false;
-  }
+  if (lines.isEmpty())
+    return failLoad(tr("Could not read demo file: %1").arg(filename));
 
   QList<QString> lineList(lines.begin(), lines.end());
   if (repairOldDemo(lineList)) {
@@ -131,10 +136,9 @@ bool DemoPlayer::loadFile(const QString &filename)
     if (QFile::exists(backup))
       QFile::remove(backup);
     QFile::copy(filename, backup);
-    if (!writeDemoLines(filename, lineList)) {
-      emit error(tr("Could not write repaired demo file: %1").arg(filename));
-      return false;
-    }
+    if (!writeDemoLines(filename, lineList))
+      return failLoad(
+          tr("Could not write repaired demo file: %1").arg(filename));
   }
 
   requestSkipChatQueue();
@@ -142,6 +146,7 @@ bool DemoPlayer::loadFile(const QString &filename)
   m_state = State::Idle;
   resetPlaybackState();
   m_events.clear();
+  m_bookmarks.clear();
   m_authPacket = QStringLiteral("SC#%");
   m_currentHeader.clear();
   m_characterCount = 0;
@@ -167,12 +172,17 @@ bool DemoPlayer::loadFile(const QString &filename)
       event.isWait = true;
       event.durationMs = parseWaitDuration(line);
       timelineMs += event.durationMs;
+    } else {
+      DemoBookmark bookmark;
+      if (demoBookmarkFromPacket(event.packet, event.startMs, bookmark))
+        m_bookmarks.append(bookmark);
     }
     m_events.append(event);
   }
   m_totalMs = timelineMs;
   m_loaded = true;
 
+  emit bookmarksChanged();
   emit fileLoaded(m_fileName, m_events.size(), m_totalMs);
   emit stateChanged(m_state);
   emit positionChanged(m_positionMs, m_totalMs);
@@ -526,7 +536,13 @@ void DemoPlayer::seekToMs(qint64 targetMs)
   seekToMsInternal(targetMs, true);
 }
 
-void DemoPlayer::seekToMsInternal(qint64 targetMs, bool resumePlayback)
+void DemoPlayer::seekToBookmarkMs(qint64 targetMs)
+{
+  seekToMsInternal(targetMs, true, SeekMode::Inclusive);
+}
+
+void DemoPlayer::seekToMsInternal(qint64 targetMs, bool resumePlayback,
+                                  SeekMode seekMode)
 {
   if (!m_loaded)
     return;
@@ -547,6 +563,14 @@ void DemoPlayer::seekToMsInternal(qint64 targetMs, bool resumePlayback)
   bool found = false;
   for (int i = 0; i < m_events.size(); ++i) {
     const Event &event = m_events.at(i);
+    if (seekMode == SeekMode::Inclusive && event.startMs >= targetMs) {
+      m_nextIndex = i;
+      m_positionMs = event.startMs;
+      m_segmentElapsedMs = segmentElapsed;
+      emit snapshotRestoreRequested(buildSnapshot(i, 0));
+      found = true;
+      break;
+    }
     if (event.isWait) {
       const qint64 effective =
           effectiveForSegment(event.durationMs, segmentElapsed);
@@ -595,7 +619,7 @@ void DemoPlayer::seekToMsInternal(qint64 targetMs, bool resumePlayback)
     emit snapshotRestoreRequested(buildSnapshot(m_events.size(), 0));
   }
 
-  if (targetMs >= m_totalMs) {
+  if (targetMs >= m_totalMs && m_nextIndex >= m_events.size()) {
     m_state = State::Finished;
     emit stateChanged(m_state);
     emitPosition();
