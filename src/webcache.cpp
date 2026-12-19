@@ -17,7 +17,7 @@
 #include <limits>
 
 namespace {
-constexpr quint64 independentGeneration = std::numeric_limits<quint64>::max();
+constexpr quint64 independentGeneration = (std::numeric_limits<quint64>::max)();
 const auto localPathAttribute =
     static_cast<QNetworkRequest::Attribute>(QNetworkRequest::User);
 const auto relativePathAttribute =
