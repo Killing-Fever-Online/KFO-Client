@@ -36,6 +36,7 @@ public:
   qint64 waitRemainingMs() const;
   int eventCount() const { return m_events.size(); }
   int currentEventIndex() const { return m_nextIndex; }
+  QString currentHeader() const { return m_currentHeader; }
 
   double speed() const { return m_speed; }
   int maxWaitMs() const { return m_maxWaitMs; }
@@ -60,6 +61,7 @@ public slots:
   void setMinWaitMs(int minWaitMs);
   void setWaitAfterMessage(bool enabled);
   void setLoopEnabled(bool enabled);
+  void onChatMessageStarted();
   void onChatMessageFinished();
   void setSkipChatQueueEnabled(bool enabled);
   void seekToMs(qint64 targetMs);
@@ -89,13 +91,16 @@ private slots:
 private:
   void resetPlaybackState();
   void schedulePlayback();
+  qint64 upcomingWaitTotalMs(int startIndex) const;
   qint64 effectiveWaitMs(qint64 waitMs) const;
   qint64 effectiveWaitMsForSegment(qint64 waitMs, qint64 segmentElapsed) const;
+  void startMinimumWaitDelay(qint64 delayMs);
   void startWaitTimer();
   void completeWait(bool manualSkip);
   void finishPlayback();
   void emitPosition();
   void sendPacket(const QString &packet);
+  void setCurrentPacket(const QString &packet);
   void seekToMsInternal(qint64 targetMs, bool resumePlayback);
   DemoSnapshot buildSnapshot(int eventCount, qint64 partialWaitLogicalMs) const;
   void requestSkipChatQueue();
@@ -104,6 +109,7 @@ private:
   QList<Event> m_events;
   QString m_fileName;
   QString m_authPacket = QStringLiteral("SC#%");
+  QString m_currentHeader;
   int m_characterCount = 0;
   bool m_loaded = false;
 
@@ -116,10 +122,12 @@ private:
   qint64 m_totalMs = 0;
   qint64 m_segmentElapsedMs = 0;
 
-  bool m_isInICMessage = false;
-
+  bool m_seenMessage = false;
+  bool m_segmentWaitAdjusted = false;
   bool m_waiting = false;
   bool m_waitingForMessageFinish = false;
+  bool m_waitingMessageStarted = false;
+  bool m_waitIsMinimumDelay = false;
   qint64 m_waitStartPositionMs = 0;
   qint64 m_waitOriginalDurationMs = 0;
   qint64 m_waitLogicalTotalMs = 0;

@@ -2907,6 +2907,8 @@ void Courtroom::unpack_chatmessage(QStringList p_contents)
   if (ui_vp_evidence_display->last_evidence_index != m_chatmessage[EVIDENCE_ID].toInt())
     ui_vp_evidence_display->reset();
 
+  emit chatMessageStarted();
+
   // This chat msg is not objection so we're not waiting on the objection animation to finish to display the character.
   if (!handle_objection()) {
     handle_video();

@@ -982,6 +982,7 @@ private:
 
   void regenerate_ic_chatlog();
 signals:
+  void chatMessageStarted();
   void chatMessageFinished();
 public slots:
   void objection_done();
