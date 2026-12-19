@@ -66,6 +66,10 @@ SplashLayer::SplashLayer(QWidget *p_parent, AOApplication *p_ao_app)
 InterfaceLayer::InterfaceLayer(QWidget *p_parent, AOApplication *p_ao_app)
     : AOLayer(p_parent, p_ao_app)
 {
+  connect(ao_app->webcache(), &WebCache::fileDownloaded,
+          this, &InterfaceLayer::on_webcache_file_downloaded);
+  connect(ao_app->webcache(), &WebCache::downloadFailed,
+          this, &InterfaceLayer::on_webcache_download_failed);
 }
 StickerLayer::StickerLayer(QWidget *p_parent, AOApplication *p_ao_app)
     : AOLayer(p_parent, p_ao_app)
@@ -523,9 +527,50 @@ void InterfaceLayer::load_image(QString p_filename, QString p_miscname)
 {
   last_path = "";
   stretch = true;
+  m_pending_path.clear();
+  m_pending_filename = p_filename;
+  m_pending_miscname = p_miscname;
+
   QString final_image = ao_app->get_image(p_filename, Options::getInstance().theme(), Options::getInstance().subTheme(), ao_app->default_theme, p_miscname);
+  if (final_image.isEmpty() && ao_app->webcache()->remoteAssetsActive())
+  {
+    const QVector<VPath> pathlist = ao_app->get_asset_paths(p_filename,
+        Options::getInstance().theme(), Options::getInstance().subTheme(),
+        ao_app->default_theme, p_miscname);
+    for (const VPath &path : pathlist)
+    {
+      const QString pending_path =
+          ao_app->webcache()->requestAsset(AssetClass::Emote, path.toQString());
+      if (!pending_path.isEmpty())
+      {
+        m_pending_path = pending_path;
+        return;
+      }
+    }
+  }
+
   start_playback(final_image);
   play();
+}
+
+void InterfaceLayer::on_webcache_file_downloaded(const QString &relativePath)
+{
+  if (m_pending_path.isEmpty() || relativePath != m_pending_path)
+  {
+    return;
+  }
+  m_pending_path.clear();
+  load_image(m_pending_filename, m_pending_miscname);
+}
+
+void InterfaceLayer::on_webcache_download_failed(const QString &relativePath)
+{
+  if (m_pending_path.isEmpty() || relativePath != m_pending_path)
+  {
+    return;
+  }
+  m_pending_path.clear();
+  load_image(m_pending_filename, m_pending_miscname);
 }
 
 void StickerLayer::load_image(QString p_charname)

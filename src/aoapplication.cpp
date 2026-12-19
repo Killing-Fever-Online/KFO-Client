@@ -39,6 +39,13 @@ AOApplication::AOApplication(int &argc, char **argv) : QApplication(argc, argv)
           &AOApplication::processPausedServerPackets);
   connect(m_webcache, &WebCache::extensionsFailed, this,
           &AOApplication::processPausedServerPackets);
+  connect(m_webcache, &WebCache::fileDownloaded, this,
+          [this](const QString &relativePath) {
+            if (relativePath.endsWith(".ini"))
+            {
+              invalidate_lookup_cache();
+            }
+          });
 
   m_mounts = new MountManager(this);
   m_mounts->initialize();

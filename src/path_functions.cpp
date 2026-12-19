@@ -275,6 +275,8 @@ QVector<VPath> AOApplication::get_asset_paths(QString p_element, QString p_theme
     if (p_default_theme != "")
       pathlist += get_theme_path(p_element, p_default_theme); // Default theme path
     pathlist += VPath(p_element); // The path by itself
+    if (p_misc != "default")
+      pathlist += get_misc_path("default", p_element);
     if (p_placeholder != "" && p_theme != "")
       pathlist += get_theme_path(p_placeholder, p_theme); // Placeholder path
     if (p_placeholder != "" && p_default_theme != "")
@@ -282,14 +284,32 @@ QVector<VPath> AOApplication::get_asset_paths(QString p_element, QString p_theme
     return pathlist;
 }
 
+void AOApplication::requestExactPaths(const QVector<VPath> &pathlist)
+{
+  if (!webcache()->remoteAssetsActive())
+  {
+    return;
+  }
+  for (const VPath &path : pathlist)
+  {
+    if (!webcache()->requestExact(path.toQString()).isEmpty())
+    {
+      return;
+    }
+  }
+}
+
 QString AOApplication::get_asset_path(QVector<VPath> pathlist)
 {
+  QVector<VPath> missing_paths;
   for (const VPath &p : pathlist) {
       QString path = get_real_path(p);
       if (!path.isEmpty()) {
           return path;
       }
+      missing_paths.append(p);
   }
+  requestExactPaths(missing_paths);
   return QString();
 }
 
@@ -317,34 +337,38 @@ QString AOApplication::get_sfx_path(QVector<VPath> pathlist)
 
 QString AOApplication::get_config_value(QString p_identifier, QString p_config, QString p_theme, QString p_subtheme, QString p_default_theme, QString p_misc)
 {
-    QString path;
-//    qDebug() << "got request for" << p_identifier << "in" << p_config;
-    const auto paths = get_asset_paths(p_config, p_theme, p_subtheme, p_default_theme, p_misc);
-    for (const VPath &p : paths) {
-        path = get_real_path(p);
-        if (!path.isEmpty()) {
-            QVariant value;
-            if (!ini_cache.contains(path)) {
-              QSettings settings = QSettings(path, QSettings::IniFormat);
-#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
-              settings.setIniCodec("UTF-8");
-#endif
-              QMap<QString, QVariant> map;
-              foreach (QString key, settings.allKeys()) {
-                   map[key] = settings.value(key);
-              }
-              ini_cache[path] = map;
-            }
-            value = ini_cache[path][p_identifier];
-            if (value.type() == QVariant::StringList) {
-              return value.toStringList().join(",");
-            }
-            else if (!value.isNull()){
-              return value.toString();
-            }
-        }
+  QString path;
+  const auto paths = get_asset_paths(p_config, p_theme, p_subtheme, p_default_theme, p_misc);
+  QVector<VPath> missing_paths;
+  for (const VPath &p : paths) {
+    path = get_real_path(p);
+    if (path.isEmpty()) {
+      missing_paths.append(p);
+      continue;
     }
-    return "";
+
+    QVariant value;
+    if (!ini_cache.contains(path)) {
+      QSettings settings = QSettings(path, QSettings::IniFormat);
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+      settings.setIniCodec("UTF-8");
+#endif
+      QMap<QString, QVariant> map;
+      foreach (QString key, settings.allKeys()) {
+        map[key] = settings.value(key);
+      }
+      ini_cache[path] = map;
+    }
+    value = ini_cache[path][p_identifier];
+    if (value.type() == QVariant::StringList) {
+      return value.toStringList().join(",");
+    }
+    else if (!value.isNull()) {
+      return value.toString();
+    }
+  }
+  requestExactPaths(missing_paths);
+  return "";
 }
 
 QString AOApplication::get_asset(QString p_element, QString p_theme, QString p_subtheme, QString p_default_theme, QString p_misc, QString p_character, QString p_placeholder)

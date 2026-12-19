@@ -766,6 +766,10 @@ private:
   };
   QMap<QString, PendingSong> m_pending_songs;
   QString m_pending_char_name;
+  QString m_pending_fx_path;
+  QString m_pending_fx_sound;
+  QString m_pending_fx_char;
+  QString m_pending_fx_folder;
 
   AOSfxPlayer *sfx_player;
   AOSfxPlayer *objection_player;

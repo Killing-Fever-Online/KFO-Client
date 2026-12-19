@@ -129,7 +129,12 @@ QMultiMap<QString, QString> AOApplication::load_demo_logs_list() const
 QString AOApplication::read_design_ini(QString p_identifier,
                                        VPath p_design_path)
 {
-  return read_design_ini(p_identifier, get_real_path(p_design_path));
+  const QString path = get_real_path(p_design_path);
+  if (path.isEmpty())
+  {
+    requestExactPaths(QVector<VPath>{p_design_path});
+  }
+  return read_design_ini(p_identifier, path);
 }
 
 QString AOApplication::read_design_ini(QString p_identifier,
@@ -855,14 +860,32 @@ QString AOApplication::get_effect(QString effect, QString p_char,
   if (p_folder == "")
     p_folder = read_char_ini(p_char, "effects", "Options");
 
-  QStringList paths {
-    get_image("effects/" + effect, Options::getInstance().theme(), Options::getInstance().subTheme(), default_theme, ""),
-    get_image(effect, Options::getInstance().theme(), Options::getInstance().subTheme(), default_theme, p_folder)
-  };
+  QVector<VPath> paths = get_asset_paths("effects/" + effect,
+      Options::getInstance().theme(), Options::getInstance().subTheme(), default_theme, "");
+  paths += get_asset_paths(effect, Options::getInstance().theme(),
+      Options::getInstance().subTheme(), default_theme, p_folder);
 
-  for (const auto &p : paths)
-    if (file_exists(p))
-      return p;
+  QVector<VPath> missing_paths;
+  for (const VPath &path : paths)
+  {
+    const QString resolved = get_image_suffix(path);
+    if (file_exists(resolved))
+    {
+      return resolved;
+    }
+    missing_paths.append(path);
+  }
+
+  if (webcache()->remoteAssetsActive())
+  {
+    for (const VPath &path : missing_paths)
+    {
+      if (!webcache()->requestAsset(AssetClass::Emote, path.toQString()).isEmpty())
+      {
+        break;
+      }
+    }
+  }
   return {};
 }
 
@@ -876,28 +899,33 @@ QString AOApplication::get_effect_property(QString fx_name, QString p_char,
   const auto misc_paths = get_asset_paths("effects.ini", Options::getInstance().theme(), Options::getInstance().subTheme(), default_theme, p_folder);
   QString path;
   QString f_result;
+  QVector<VPath> missing_paths;
   for (const VPath &p : paths + misc_paths) {
     path = get_real_path(p);
-    if (!path.isEmpty()) {
-      QSettings settings(path, QSettings::IniFormat);
+    if (path.isEmpty()) {
+      missing_paths.append(p);
+      continue;
+    }
+    QSettings settings(path, QSettings::IniFormat);
 #if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
-      settings.setIniCodec("UTF-8");
+    settings.setIniCodec("UTF-8");
 #endif
-      QStringList char_effects = settings.childGroups();
-      for (int i = 0; i < char_effects.size(); ++i) {
-        QString effect = settings.value(char_effects[i] + "/name").toString();
-        if (effect.toLower() == fx_name.toLower()) {
-          f_result = settings.value(char_effects[i] + "/" + p_property).toString();
-          if (!f_result.isEmpty()) {
-            // Only break the loop if we get a non-empty result, continue the search otherwise
-            break;
-          }
+    QStringList char_effects = settings.childGroups();
+    for (int i = 0; i < char_effects.size(); ++i) {
+      QString effect = settings.value(char_effects[i] + "/name").toString();
+      if (effect.toLower() == fx_name.toLower()) {
+        f_result = settings.value(char_effects[i] + "/" + p_property).toString();
+        if (!f_result.isEmpty()) {
+          break;
         }
       }
     }
   }
   if (fx_name == "realization" && p_property == "sound") {
     f_result = get_custom_realization(p_char);
+  }
+  if (f_result.isEmpty()) {
+    requestExactPaths(missing_paths);
   }
   return f_result;
 }

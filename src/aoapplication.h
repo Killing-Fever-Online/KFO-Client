@@ -424,6 +424,7 @@ private:
   const int HOTFIX = 0;
 
   WebCache *m_webcache = nullptr;
+  void requestExactPaths(const QVector<VPath> &pathlist);
   QString download_audio_asset(const QVector<VPath> &pathlist,
                                AssetClass assetClass);
 

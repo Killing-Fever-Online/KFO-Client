@@ -299,6 +299,15 @@ class InterfaceLayer : public AOLayer {
 public:
   InterfaceLayer(QWidget *p_parent, AOApplication *p_ao_app);
   void load_image(QString p_filename, QString p_miscname);
+
+private:
+  QString m_pending_filename;
+  QString m_pending_miscname;
+  QString m_pending_path;
+
+private slots:
+  void on_webcache_file_downloaded(const QString &relativePath);
+  void on_webcache_download_failed(const QString &relativePath);
 };
 
 class StickerLayer : public AOLayer {

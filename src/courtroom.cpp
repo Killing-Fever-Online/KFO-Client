@@ -3374,21 +3374,23 @@ void Courtroom::do_effect(QString fx_path, QString fx_sound, QString p_char,
                           QString p_folder)
 {
   if (fx_path == "") {
+    m_pending_fx_path.clear();
     return;
   }
+  m_pending_fx_path = fx_path;
+  m_pending_fx_sound = fx_sound;
+  m_pending_fx_char = p_char;
+  m_pending_fx_folder = p_folder;
+
   QString effect = ao_app->get_effect(fx_path, p_char, p_folder);
   if (effect == "") {
+    if (ao_app->webcache()->pendingDownloads() == 0)
+    {
+      m_pending_fx_path.clear();
+    }
     return;
   }
 
-  if (fx_sound != "") {
-    sfx_player->play(fx_sound);
-  }
-
-  // Only check if effects are disabled after playing the sound if it exists
-  if (!Options::getInstance().effectsEnabled()) {
-    return;
-  }
   ui_vp_effect->transform_mode = ao_app->get_scaling(
       ao_app->get_effect_property(fx_path, p_char, p_folder, "scaling"));
   ui_vp_effect->stretch =
@@ -3459,6 +3461,27 @@ void Courtroom::do_effect(QString fx_path, QString fx_sound, QString p_char,
 
   ui_vp_effect->set_static_duration(max_duration);
   ui_vp_effect->set_max_duration(max_duration);
+  if (!Options::getInstance().effectsEnabled())
+  {
+    if (ao_app->webcache()->pendingDownloads() == 0)
+    {
+      if (fx_sound != "")
+      {
+        sfx_player->play(fx_sound);
+      }
+      m_pending_fx_path.clear();
+    }
+    return;
+  }
+  if (ao_app->webcache()->pendingDownloads() > 0)
+  {
+    return;
+  }
+  if (fx_sound != "")
+  {
+    sfx_player->play(fx_sound);
+  }
+  m_pending_fx_path.clear();
   ui_vp_effect->load_image(effect, looping);
   ui_vp_effect->set_cull_image(cull);
 }
@@ -7125,6 +7148,12 @@ Courtroom::~Courtroom()
 
 void Courtroom::on_webcache_file_downloaded(const QString &relativePath)
 {
+  if (pending_chatmessage.isEmpty() && !m_pending_fx_path.isEmpty())
+  {
+    do_effect(m_pending_fx_path, m_pending_fx_sound,
+              m_pending_fx_char, m_pending_fx_folder);
+  }
+
   auto song_it = m_pending_songs.find(relativePath);
   if (song_it != m_pending_songs.end())
   {
@@ -7192,6 +7221,12 @@ void Courtroom::on_webcache_file_downloaded(const QString &relativePath)
 
 void Courtroom::on_webcache_download_failed(const QString &relativePath)
 {
+  if (pending_chatmessage.isEmpty() && !m_pending_fx_path.isEmpty())
+  {
+    do_effect(m_pending_fx_path, m_pending_fx_sound,
+              m_pending_fx_char, m_pending_fx_folder);
+  }
+
   if (relativePath.endsWith("/char.ini"))
   {
     m_pending_char_name.clear();

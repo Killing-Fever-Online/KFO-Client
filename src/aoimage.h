@@ -26,6 +26,13 @@ public:
 
   bool set_image(QString p_image, QString p_misc = "");
   void set_size_and_pos(QString identifier);
+
+private:
+  bool download_image(const QString &p_image, const QString &p_misc);
+  void retry_download(const QString &relativePath);
+  QString m_image;
+  QString m_misc;
+  QString m_pending_path;
 };
 
 #endif // AOIMAGE_H
