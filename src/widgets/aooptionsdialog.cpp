@@ -481,8 +481,10 @@ void AOOptionsDialog::savePressed()
     entry.save();
   }
 
-  if (asset_cache_dirty && ao_app != nullptr)
+  if (asset_cache_dirty && ao_app != nullptr) {
     ao_app->invalidate_lookup_cache();
+    ao_app->webcache()->fetchExtensions();
+  }
   asset_cache_dirty = false;
 
   if (l_reload_theme_required) {
@@ -750,6 +752,9 @@ void AOOptionsDialog::setupUI()
 
   registerOption<QCheckBox, bool>("webcache_enabled_cb", &Options::webcacheEnabled, &Options::setWebcacheEnabled);
   registerOption<QSpinBox, int>("webcache_expiry_spinbox", &Options::webcacheExpiryHours, &Options::setWebcacheExpiryHours);
+  connect(ui_webcache_enabled_cb, &QCheckBox::toggled, this, [this] {
+    asset_cache_dirty = true;
+  });
 
   connect(ui_webcache_clear, &QPushButton::clicked, this, [this] {
     ao_app->webcache()->clearCache();
