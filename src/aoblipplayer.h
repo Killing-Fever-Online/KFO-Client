@@ -17,6 +17,7 @@ class AOBlipPlayer : public QObject {
   Q_OBJECT
 public:
   AOBlipPlayer(QWidget *parent, AOApplication *p_ao_app);
+  ~AOBlipPlayer() override;
 
   void set_blips(QString p_char);
   void blip_tick();
@@ -28,14 +29,16 @@ public:
 private:
   QWidget *m_parent;
   AOApplication *ao_app;
-  qreal m_volume;
+  qreal m_volume = 0;
 
   bool m_muted = false;
 
   void set_volume_internal(qreal p_volume);
+  void clearStreams();
 
-  HSTREAM m_stream_list[5];
-
+  HSTREAM m_stream_list[5] = {};
+  QString m_current_char;
+  QString m_current_path;
   QString m_pending_char;
   QString m_pending_path;
 

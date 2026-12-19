@@ -11,8 +11,22 @@ AOBlipPlayer::AOBlipPlayer(QWidget *parent, AOApplication *p_ao_app)
   connect(ao_app->webcache(), &WebCache::downloadFailed, this, &AOBlipPlayer::on_webcache_download_failed);
 }
 
+AOBlipPlayer::~AOBlipPlayer()
+{
+  clearStreams();
+}
+
 void AOBlipPlayer::set_blips(QString p_char)
 {
+  if (m_current_char != p_char)
+  {
+    clearStreams();
+    m_current_char = p_char;
+    m_current_path.clear();
+    m_pending_char.clear();
+    m_pending_path.clear();
+  }
+
   QString f_path = ao_app->get_sfx_suffix(
       ao_app->get_sounds_path(ao_app->get_blips(p_char)));
   if (f_path.isEmpty())
@@ -29,21 +43,47 @@ void AOBlipPlayer::set_blips(QString p_char)
   }
   if (f_path.isEmpty())
   {
+    qDebug() << "AOBlipPlayer: No playable blips for" << p_char;
+    clearStreams();
+    m_current_path.clear();
+    return;
+  }
+  if (f_path == m_current_path)
+  {
+    set_volume_internal(m_volume);
     return;
   }
 
+  clearStreams();
+  m_current_path = f_path;
+  qDebug() << "AOBlipPlayer: Loading" << f_path;
+  bool load_failed = false;
   for (int n_stream = 0; n_stream < 5; ++n_stream) {
-    BASS_StreamFree(m_stream_list[n_stream]);
-
     if (f_path.endsWith(".opus"))
       m_stream_list[n_stream] = BASS_OPUS_StreamCreateFile(
           FALSE, f_path.utf16(), 0, 0, BASS_UNICODE | BASS_ASYNCFILE);
     else
       m_stream_list[n_stream] = BASS_StreamCreateFile(
           FALSE, f_path.utf16(), 0, 0, BASS_UNICODE | BASS_ASYNCFILE);
+    load_failed |= m_stream_list[n_stream] == 0;
   }
 
+  const int error = BASS_ErrorGetCode();
+  if (load_failed) {
+    qWarning() << "AOBlipPlayer: Failed to load" << f_path
+               << "BASS error" << error;
+    clearStreams();
+    m_current_path.clear();
+  }
   set_volume_internal(m_volume);
+}
+
+void AOBlipPlayer::clearStreams()
+{
+  for (int n_stream = 0; n_stream < 5; ++n_stream) {
+    BASS_StreamFree(m_stream_list[n_stream]);
+    m_stream_list[n_stream] = 0;
+  }
 }
 
 void AOBlipPlayer::blip_tick()
@@ -54,6 +94,9 @@ void AOBlipPlayer::blip_tick()
     m_cycle = 0;
 
   HSTREAM f_stream = m_stream_list[f_cycle];
+  if (f_stream == 0) {
+    return;
+  }
 
   BASS_ChannelSetDevice(f_stream, BASS_GetDevice());
   BASS_ChannelPlay(f_stream, false);
