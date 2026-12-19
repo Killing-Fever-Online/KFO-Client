@@ -10,6 +10,7 @@
 #include <QFileInfo>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QTimer>
 #include <QUrl>
@@ -38,10 +39,13 @@ WebCache::WebCache(AOApplication *parent)
     : QObject(parent)
     , ao_app(parent)
     , m_network_manager(new QNetworkAccessManager(this))
+    , m_directory_manager(new QNetworkAccessManager(this))
     , m_extensions_manager(new QNetworkAccessManager(this))
 {
   connect(m_network_manager, &QNetworkAccessManager::finished,
           this, &WebCache::onDownloadFinished);
+  connect(m_directory_manager, &QNetworkAccessManager::finished,
+          this, &WebCache::onDirectoryFinished);
   qDebug() << "WebCache: Cache directory" << cacheDir();
 }
 
@@ -110,6 +114,7 @@ bool WebCache::fetchExtensions()
   ++m_generation;
   m_pending_downloads.clear();
   m_failed_downloads.clear();
+  m_pending_directories.clear();
   if (!remoteAssetsActive()) {
     qDebug() << "WebCache: ASS downloads are disabled";
     m_formats.clearManifest();
@@ -204,6 +209,101 @@ QString WebCache::requestExact(const QString &relativePath)
     download(lowerPath);
   }
   return lowerPath;
+}
+
+void WebCache::requestDirectory(const QString &relativePath)
+{
+  const QString basePath = normalizeRelativePath(relativePath);
+  if (!remoteAssetsActive() || basePath.isEmpty() || cacheSubdir().isEmpty()
+      || m_pending_directories.contains(basePath)) {
+    return;
+  }
+
+  const QString remoteUrl = withTrailingSlash(ao_app->asset_url)
+      + ao_app->urlEncodePath(basePath) + "/";
+  const QUrl url(remoteUrl);
+  if (!url.isValid() || url.host().isEmpty()
+      || (url.scheme() != "http" && url.scheme() != "https")) {
+    return;
+  }
+
+  QNetworkRequest request{url};
+  request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
+                       QNetworkRequest::NoLessSafeRedirectPolicy);
+  request.setAttribute(relativePathAttribute, basePath);
+  request.setAttribute(generationAttribute, m_generation);
+
+  m_pending_directories.insert(basePath);
+  qDebug() << "WebCache: Fetching directory" << remoteUrl;
+  QNetworkReply *reply = m_directory_manager->get(request);
+  QTimer::singleShot(10000, reply, [reply] {
+    if (reply->isRunning()) {
+      reply->abort();
+    }
+  });
+}
+
+void WebCache::onDirectoryFinished(QNetworkReply *reply)
+{
+  if (reply->request().attribute(generationAttribute).toULongLong()
+      != m_generation) {
+    reply->deleteLater();
+    return;
+  }
+
+  const QString relativePath =
+      reply->request().attribute(relativePathAttribute).toString();
+  m_pending_directories.remove(relativePath);
+
+  const auto fail = [this, reply, relativePath] {
+    emit directoryDownloadFailed(relativePath);
+    reply->deleteLater();
+  };
+
+  if (reply->error() != QNetworkReply::NoError) {
+    qDebug() << "WebCache: Directory failed for" << reply->url()
+             << reply->errorString();
+    fail();
+    return;
+  }
+  if (reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() != 200) {
+    qDebug() << "WebCache: Directory returned status"
+             << reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt()
+             << "for" << reply->url();
+    fail();
+    return;
+  }
+
+  const QString html = QString::fromUtf8(reply->readAll());
+  const QRegularExpression expression(
+      "<a\\s+[^>]*href\\s*=\\s*[\"']([^\"']+)[\"']",
+      QRegularExpression::CaseInsensitiveOption);
+  QRegularExpressionMatchIterator matches = expression.globalMatch(html);
+  QStringList files;
+  QSet<QString> seen;
+  while (matches.hasNext() && files.size() < 256) {
+    const QRegularExpressionMatch match = matches.next();
+    QString filename =
+        QUrl::fromPercentEncoding(match.captured(1).toUtf8()).trimmed();
+    filename.replace("&amp;", "&", Qt::CaseInsensitive);
+    if (filename.isEmpty() || filename.size() > 1024 || filename == "."
+        || filename == ".." || filename.contains('/')
+        || filename.contains('\\') || filename.contains('?')
+        || filename.contains('#') || filename.contains("://")) {
+      continue;
+    }
+
+    const QString key = filename.toLower();
+    if (!seen.contains(key)) {
+      seen.insert(key);
+      files.append(filename);
+    }
+  }
+
+  qDebug() << "WebCache: Directory" << relativePath << "contains"
+           << files.size() << "files";
+  emit directoryDownloaded(relativePath, files);
+  reply->deleteLater();
 }
 
 QString WebCache::urlCachePath(const QString &remoteUrl) const

@@ -23,6 +23,7 @@ public:
                         const QStringList &suffixes = {""}) const;
   QString requestAsset(AssetClass assetClass, const QString &relativePath);
   QString requestExact(const QString &relativePath);
+  void requestDirectory(const QString &relativePath);
   QString requestUrl(const QString &remoteUrl);
   QString cachedUrlPath(const QString &remoteUrl) const;
 
@@ -35,11 +36,14 @@ public:
 signals:
   void fileDownloaded(const QString &relativePath);
   void downloadFailed(const QString &relativePath);
+  void directoryDownloaded(const QString &relativePath, const QStringList &files);
+  void directoryDownloadFailed(const QString &relativePath);
   void extensionsLoaded();
   void extensionsFailed();
 
 private slots:
   void onDownloadFinished(QNetworkReply *reply);
+  void onDirectoryFinished(QNetworkReply *reply);
   void onExtensionsFinished(QNetworkReply *reply);
 
 private:
@@ -55,12 +59,14 @@ private:
 
   AOApplication *ao_app;
   QNetworkAccessManager *m_network_manager;
+  QNetworkAccessManager *m_directory_manager;
   QNetworkAccessManager *m_extensions_manager;
   AssetFormats m_formats;
   QString m_extensions_url;
   quint64 m_generation = 0;
   QSet<QString> m_pending_downloads;
   QSet<QString> m_failed_downloads;
+  QSet<QString> m_pending_directories;
 };
 
 #endif // WEBCACHE_H

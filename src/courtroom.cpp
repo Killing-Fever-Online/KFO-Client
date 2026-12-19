@@ -177,6 +177,10 @@ Courtroom::Courtroom(AOApplication *p_ao_app) : QMainWindow()
           this, &Courtroom::debug_message_handler);
   connect(ao_app->webcache(), &WebCache::fileDownloaded, this, &Courtroom::on_webcache_file_downloaded);
   connect(ao_app->webcache(), &WebCache::downloadFailed, this, &Courtroom::on_webcache_download_failed);
+  connect(ao_app->webcache(), &WebCache::directoryDownloaded,
+          this, &Courtroom::on_custom_objections_downloaded);
+  connect(ao_app->webcache(), &WebCache::directoryDownloadFailed,
+          this, &Courtroom::on_custom_objections_failed);
   ui_server_chatlog = new AOTextArea(this);
   ui_server_chatlog->setReadOnly(true);
   ui_server_chatlog->setOpenExternalLinks(true);
@@ -1888,56 +1892,7 @@ void Courtroom::update_character(int p_cid, QString char_name, bool reset_emote)
   if (newchar) // Avoid infinite loop of death and suffering
     set_iniswap_dropdown();
 
-  ui_custom_objection->hide();
-  if (ao_app->custom_objection_supported) // if setting is enabled
-  {
-    custom_obj_menu->clear();
-    custom_objections_list.clear();
-    if (file_exists(ao_app->get_image_suffix(
-            ao_app->get_character_path(current_char, "custom")))) {
-      ui_custom_objection->show();
-      QString custom_name = ao_app->read_char_ini(f_char, "custom_name", "Shouts");
-      QAction *action;
-      if (custom_name != "")
-        action = custom_obj_menu->addAction(custom_name);
-      else
-        action = custom_obj_menu->addAction("Default");
-      custom_obj_menu->setDefaultAction(action);
-      objection_custom = "";
-    }
-    QString custom_objection_dir = ao_app->get_real_path(
-          ao_app->get_character_path(current_char, "custom_objections"));
-    if (dir_exists(custom_objection_dir)) {
-      ui_custom_objection->show();
-      QDir directory(custom_objection_dir);
-      QStringList custom_obj = directory.entryList(QStringList() << "*.jpg"
-                                                                 << "*.jpeg"
-                                                                 << "*.png"
-                                                                 << "*.gif"
-                                                                 << "*.apng"
-                                                                 << "*.webp",
-                                                   QDir::Files);
-      for (const QString &filename : custom_obj) {
-        CustomObjection custom_objection;
-        custom_objection.filename = filename;
-        QString custom_name = ao_app->read_char_ini(f_char, filename.left(filename.lastIndexOf(".")) + "_name", "Shouts");
-        QAction *action;
-        if (custom_name != "") {
-          custom_objection.name = custom_name;
-          action = custom_obj_menu->addAction(custom_name);
-        }
-        else {
-          custom_objection.name = filename.left(filename.lastIndexOf("."));
-          action = custom_obj_menu->addAction(custom_objection.name);
-        }
-        if (custom_obj_menu->defaultAction() == nullptr) {
-          custom_obj_menu->setDefaultAction(action);
-          objection_custom = custom_objection.filename;
-        }
-      custom_objections_list.append(custom_objection);
-      }
-    }
-  }
+  refresh_custom_objections();
 
   if (m_cid != -1) {
     ui_ic_chat_name->setPlaceholderText(char_list.at(m_cid).name);
@@ -6316,6 +6271,165 @@ void Courtroom::on_take_that_clicked()
   ui_ic_chat_message->setFocus();
 }
 
+void Courtroom::refresh_custom_objections()
+{
+  if (m_custom_directory_char != current_char)
+  {
+    m_custom_directory_char = current_char;
+    m_remote_custom_objections.clear();
+    m_custom_directory_requested = false;
+    objection_custom.clear();
+  }
+  const QString selected_custom = objection_custom;
+
+  ui_custom_objection->hide();
+  custom_obj_menu->clear();
+  custom_objections_list.clear();
+  if (!ao_app->custom_objection_supported)
+  {
+    objection_custom.clear();
+    return;
+  }
+
+  const VPath custom_path = ao_app->get_character_path(current_char, "custom");
+  const bool has_custom_image = !ao_app->get_image_suffix(custom_path).isEmpty();
+  const bool has_custom_sound = !ao_app->get_sfx_suffix(custom_path).isEmpty();
+  if (ao_app->webcache()->remoteAssetsActive())
+  {
+    if (!has_custom_image)
+    {
+      ao_app->webcache()->requestAsset(AssetClass::Emote,
+                                       custom_path.toQString());
+    }
+    if (!has_custom_sound)
+    {
+      ao_app->download_sfx("custom", "", current_char);
+    }
+  }
+
+  QAction *default_custom_action = nullptr;
+  if (has_custom_image || has_custom_sound)
+  {
+    const QString custom_name =
+        ao_app->read_char_ini(current_char, "custom_name", "Shouts");
+    default_custom_action = custom_obj_menu->addAction(
+        custom_name.isEmpty() ? "Default" : custom_name);
+  }
+
+  const VPath directory_path =
+      ao_app->get_character_path(current_char, "custom_objections");
+  const QString custom_objection_dir = ao_app->get_real_path(directory_path);
+  QStringList custom_obj;
+  if (dir_exists(custom_objection_dir))
+  {
+    QDir directory(custom_objection_dir);
+    custom_obj = directory.entryList(QDir::Files);
+  }
+  else
+  {
+    custom_obj = m_remote_custom_objections;
+    if (ao_app->webcache()->remoteAssetsActive() && !m_custom_directory_requested)
+    {
+      m_custom_directory_requested = true;
+      ao_app->webcache()->requestDirectory(directory_path.toQString());
+    }
+  }
+
+  QAction *first_custom_action = nullptr;
+  QAction *selected_action = nullptr;
+  QString first_custom_filename;
+  const QStringList image_extensions = {
+      "jpg", "jpeg", "png", "gif", "apng", "webp"};
+  for (const QString &filename : custom_obj)
+  {
+    if (!image_extensions.contains(QFileInfo(filename).suffix().toLower()))
+    {
+      continue;
+    }
+
+    CustomObjection custom_objection;
+    custom_objection.filename = filename;
+    const QString basename = filename.left(filename.lastIndexOf('.'));
+    const QString custom_name =
+        ao_app->read_char_ini(current_char, basename + "_name", "Shouts");
+    QAction *action;
+    if (!custom_name.isEmpty())
+    {
+      custom_objection.name = custom_name;
+      action = custom_obj_menu->addAction(custom_name);
+    }
+    else
+    {
+      custom_objection.name = basename;
+      action = custom_obj_menu->addAction(basename);
+    }
+
+    if (first_custom_action == nullptr)
+    {
+      first_custom_action = action;
+      first_custom_filename = filename;
+    }
+    if (filename == selected_custom)
+    {
+      selected_action = action;
+    }
+    custom_objections_list.append(custom_objection);
+  }
+
+  if (selected_action != nullptr)
+  {
+    custom_obj_menu->setDefaultAction(selected_action);
+    objection_custom = selected_custom;
+  }
+  else if (default_custom_action != nullptr)
+  {
+    custom_obj_menu->setDefaultAction(default_custom_action);
+    objection_custom.clear();
+  }
+  else if (first_custom_action != nullptr)
+  {
+    custom_obj_menu->setDefaultAction(first_custom_action);
+    objection_custom = first_custom_filename;
+  }
+  else
+  {
+    objection_custom.clear();
+  }
+
+  if (!custom_obj_menu->actions().isEmpty())
+  {
+    ui_custom_objection->show();
+  }
+}
+
+void Courtroom::on_custom_objections_downloaded(const QString &relativePath,
+                                                const QStringList &files)
+{
+  const QString expected = QDir::cleanPath(
+      ao_app->get_character_path(current_char, "custom_objections").toQString())
+      .toLower();
+  if (QDir::cleanPath(relativePath).toLower() != expected)
+  {
+    return;
+  }
+
+  m_custom_directory_char = current_char;
+  m_custom_directory_requested = true;
+  m_remote_custom_objections = files;
+  refresh_custom_objections();
+}
+
+void Courtroom::on_custom_objections_failed(const QString &relativePath)
+{
+  const QString expected = QDir::cleanPath(
+      ao_app->get_character_path(current_char, "custom_objections").toQString())
+      .toLower();
+  if (QDir::cleanPath(relativePath).toLower() == expected)
+  {
+    m_custom_directory_requested = false;
+  }
+}
+
 void Courtroom::on_custom_objection_clicked()
 {
   if (objection_state == 4) {
@@ -7149,6 +7263,20 @@ Courtroom::~Courtroom()
 
 void Courtroom::on_webcache_file_downloaded(const QString &relativePath)
 {
+  if (relativePath.contains("/custom"))
+  {
+    refresh_custom_objections();
+  }
+  if (relativePath.endsWith("/char.ini"))
+  {
+    const QString char_ini_path = QDir::cleanPath(
+        ao_app->get_character_path(current_char, "char.ini").toQString()).toLower();
+    if (relativePath == char_ini_path)
+    {
+      refresh_custom_objections();
+    }
+  }
+
   if (relativePath.endsWith("/sounds.ini") || relativePath.endsWith("/soundlist.ini"))
   {
     set_sfx_dropdown();
@@ -7239,6 +7367,11 @@ void Courtroom::on_webcache_file_downloaded(const QString &relativePath)
 
 void Courtroom::on_webcache_download_failed(const QString &relativePath)
 {
+  if (relativePath.contains("/custom"))
+  {
+    refresh_custom_objections();
+  }
+
   if (pending_chatmessage.isEmpty() && !m_pending_fx_path.isEmpty())
   {
     do_effect(m_pending_fx_path, m_pending_fx_sound,

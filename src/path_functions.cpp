@@ -431,13 +431,36 @@ QString AOApplication::get_image(QString p_element, QString p_theme, QString p_s
 
 QVector<VPath> AOApplication::get_sfx_paths(QString p_sfx, QString p_misc, QString p_character)
 {
+  const QVector<VPath> sound_paths =
+      get_asset_paths("sounds/" + p_sfx, Options::getInstance().theme(),
+                      Options::getInstance().subTheme(), default_theme, p_misc,
+                      p_character);
+  const QVector<VPath> direct_paths =
+      get_asset_paths(p_sfx, Options::getInstance().theme(),
+                      Options::getInstance().subTheme(), default_theme, p_misc,
+                      p_character);
+
   QVector<VPath> pathlist;
-  // Sounds subfolder is prioritized for organization sake
-  pathlist += get_asset_paths("sounds/" + p_sfx, Options::getInstance().theme(), Options::getInstance().subTheme(), default_theme, p_misc, p_character);
-  // If sound subfolder not found, search just for SFX
-  pathlist += get_asset_paths(p_sfx, Options::getInstance().theme(), Options::getInstance().subTheme(), default_theme, p_misc, p_character);
-  // If SFX not found, search base/sounds/general/ folder
-  pathlist += get_sounds_path(p_sfx);
+  QSet<QString> seen;
+  const auto append = [&pathlist, &seen](const VPath &path) {
+    const QString key = QDir::cleanPath(path.toQString()).toLower();
+    if (!seen.contains(key))
+    {
+      seen.insert(key);
+      pathlist.append(path);
+    }
+  };
+
+  // Keep character and selected-misc priorities aligned across both forms.
+  const int count = qMax(sound_paths.size(), direct_paths.size());
+  for (int i = 0; i < count; ++i)
+  {
+    if (i < sound_paths.size())
+      append(sound_paths[i]);
+    if (i < direct_paths.size())
+      append(direct_paths[i]);
+  }
+  append(get_sounds_path(p_sfx));
   return pathlist;
 }
 
@@ -472,9 +495,7 @@ QString AOApplication::download_audio_asset(const QVector<VPath> &pathlist,
     {
       return QString();
     }
-  }
-  for (const VPath &path : pathlist)
-  {
+
     const QString lowerPath =
         webcache()->requestAsset(assetClass, path.toQString());
     if (!lowerPath.isEmpty())

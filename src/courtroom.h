@@ -624,6 +624,9 @@ private:
     QString filename;
   };
   QList<CustomObjection> custom_objections_list;
+  QString m_custom_directory_char;
+  QStringList m_remote_custom_objections;
+  bool m_custom_directory_requested = false;
   int realization_state = 0;
   int screenshake_state = 0;
   int text_color = 0;
@@ -990,6 +993,7 @@ private:
   void regenerate_ic_chatlog();
 
   bool download_char_ini(QString char_name);
+  void refresh_custom_objections();
 
   void set_charname(QString char_name);
 
@@ -1196,6 +1200,9 @@ private slots:
 
   void on_webcache_file_downloaded(const QString &relativePath);
   void on_webcache_download_failed(const QString &relativePath);
+  void on_custom_objections_downloaded(const QString &relativePath,
+                                       const QStringList &files);
+  void on_custom_objections_failed(const QString &relativePath);
 };
 
 #endif // COURTROOM_H
