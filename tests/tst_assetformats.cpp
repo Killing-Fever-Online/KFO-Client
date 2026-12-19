@@ -13,6 +13,7 @@ private slots:
   void noManifestUsesFallbacks();
   void pendingFetchBlocksProbing();
   void manifestOrderIsAuthoritative();
+  void manifestPreservesListedOrder();
   void absentAudioUsesRequestedOrder();
   void emptyCategoryDoesNotFallback();
   void exactFilenameIsNotAppended();
@@ -61,6 +62,24 @@ void TestAssetFormats::manifestOrderIsAuthoritative()
   QCOMPARE(formats.formats(AssetClass::Emotions), QStringList({".webp"}));
   QCOMPARE(formats.formats(AssetClass::Background), QStringList({".webp"}));
   QVERIFY(!formats.formats(AssetClass::Sfx).isEmpty());
+}
+
+void TestAssetFormats::manifestPreservesListedOrder()
+{
+  AssetFormats formats;
+  QVERIFY(formats.loadManifest(R"({
+    "emote_extensions": [".gif", ".webp.static", ".apng", ".gif", ".png"],
+    "background_extensions": [".png", ".webp"],
+    "sfx_extensions": [".wav", ".opus", ".mp3"]
+  })"));
+
+  QCOMPARE(formats.formats(AssetClass::Emote),
+           QStringList({".gif", ".webp", ".apng", ".png"}));
+  QCOMPARE(formats.formats(AssetClass::Background), QStringList({".png", ".webp"}));
+  QCOMPARE(formats.formats(AssetClass::Sfx), QStringList({".wav", ".opus", ".mp3"}));
+  QCOMPARE(formats.candidates("sounds/general/hit", AssetClass::Sfx),
+           QStringList({"sounds/general/hit.wav", "sounds/general/hit.opus",
+                        "sounds/general/hit.mp3"}));
 }
 
 void TestAssetFormats::absentAudioUsesRequestedOrder()
