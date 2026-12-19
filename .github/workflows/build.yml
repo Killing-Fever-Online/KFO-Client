@@ -134,7 +134,7 @@ jobs:
           ARCH: 64
         run: |
           curl -L https://github.com/discordapp/discord-rpc/releases/download/v3.4.0/discord-rpc-win.zip -o discord_rpc.zip
-          unzip -o discord_rpc.zip
+          python -m zipfile -e discord_rpc.zip .
           mkdir -p lib bin
 
           cp ./discord-rpc/win${ARCH}-dynamic/lib/discord-rpc.lib ./lib/
@@ -178,19 +178,19 @@ jobs:
         run: |
           mkdir -p lib bin
           curl -sL http://www.un4seen.com/files/bass24.zip -o bass.zip
-          unzip -o -d bass bass.zip
+          python -m zipfile -e bass.zip bass
           cp ./bass/c/bass.h ./lib/
           cp ./bass/c/${ARCH}bass.lib ./lib/
           cp ./bass/${ARCH}bass.dll ./bin/
 
           curl -sL http://www.un4seen.com/files/bassmidi24.zip -o bassmidi.zip
-          unzip -o -d bass bassmidi.zip
+          python -m zipfile -e bassmidi.zip bass
           cp ./bass/c/bassmidi.h ./lib/
           cp ./bass/c/${ARCH}bassmidi.lib ./lib/
           cp ./bass/${ARCH}bassmidi.dll ./bin/
 
           curl -sL http://www.un4seen.com/files/bassopus24.zip -o bassopus.zip
-          unzip -o -d bass bassopus.zip
+          python -m zipfile -e bassopus.zip bass
           cp ./bass/c/bassopus.h ./lib/
           cp ./bass/c/${ARCH}bassopus.lib ./lib/
           cp ./bass/${ARCH}bassopus.dll ./bin/
