@@ -490,6 +490,7 @@ Courtroom::Courtroom(AOApplication *p_ao_app) : QMainWindow()
   QAction* action_image_streaming = new QAction("Image streaming", this);
   QAction* action_settings = new QAction("Settings", this);
   QAction* action_return_lobby = new QAction("Return to Lobby", this);
+  QAction* action_demo_controls = new QAction("Demo Controls...", this);
   action_image_streaming->setEnabled(false);
   action_reload_theme->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_R));
   action_change_character->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_T));
@@ -548,6 +549,7 @@ Courtroom::Courtroom(AOApplication *p_ao_app) : QMainWindow()
   MainMenu->addAction(action_image_streaming);  //
   MainMenu->addAction(action_settings);        //
   MainMenu->addAction(action_return_lobby);   //
+  MainMenu->addAction(action_demo_controls);  //
 
   CharacterMenu->addAction(action_hide);              //
   CharacterMenu->addAction(action_narrator);         //
@@ -587,6 +589,7 @@ Courtroom::Courtroom(AOApplication *p_ao_app) : QMainWindow()
   connect(action_open_dl_manager, &QAction::triggered, this, [this]() { ao_app->call_settings_menu(1); });
   connect(action_settings, &QAction::triggered, this, &Courtroom::on_settings_clicked);
   connect(action_return_lobby, &QAction::triggered, this, &Courtroom::on_return_to_lobby_clicked);
+  connect(action_demo_controls, &QAction::triggered, this, [this]() { ao_app->show_demo_controls(); });
 
   connect(action_preanim, &QAction::triggered, this, &Courtroom::on_pre_clicked);
   connect(action_flip, &QAction::triggered, this, &Courtroom::on_flip_clicked);
@@ -893,7 +896,10 @@ Courtroom::Courtroom(AOApplication *p_ao_app) : QMainWindow()
           });
 
   set_widgets();
-  set_char_select();
+  if (ao_app->demo_mode)
+    ui_char_select_background->hide();
+  else
+    set_char_select();
 }
 
 void Courtroom::on_application_state_changed(Qt::ApplicationState state)
@@ -1672,12 +1678,13 @@ void Courtroom::done_received()
   m_cid = -1;
   ao_app->net_manager->set_character_id(m_cid);
 
-  if (char_list.size() > 0)
+  if (char_list.size() > 0 && !ao_app->demo_mode)
   {
     set_char_select();
   }
   else
   {
+    ui_char_select_background->hide();
     update_character(m_cid);
     enter_courtroom();
     set_courtroom_size();
@@ -2602,6 +2609,9 @@ void Courtroom::chatmessage_enqueue(QStringList p_contents)
   if (mute_map.value(f_char_id))
     return;
 
+  const bool interrupt = m_interruptNextChatmessage;
+  m_interruptNextChatmessage = false;
+
   // Use null showname if packet does not support 2.6+ extensions
   QString showname = QString();
   if (SHOWNAME < p_contents.size())
@@ -2653,8 +2663,8 @@ void Courtroom::chatmessage_enqueue(QStringList p_contents)
 
   // Our settings disabled queue, or no message is being parsed right now and we're not waiting on one
   bool start_queue = Options::getInstance().textStayTime() <= 0 || (text_state >= 2 && !text_queue_timer->isActive());
-  // Objections also immediately play the message
-  if (start_queue || is_objection)
+  // Objections and demo control interrupts also immediately play the message
+  if (start_queue || is_objection || interrupt)
     chatmessage_dequeue(); // Process the message instantly
   // Otherwise, since a message is being parsed, chat_tick() should be called which will call dequeue once it's done.
 }
@@ -2680,6 +2690,191 @@ void Courtroom::skip_chatmessage_queue()
     bool sender = Options::getInstance().desynchronisedLogsEnabled() || p_contents[CHAR_ID].toInt() == m_cid;
     log_chatmessage(p_contents[MESSAGE], p_contents[CHAR_ID].toInt(), p_contents[SHOWNAME], p_contents[CHAR_NAME], p_contents[OBJECTION_MOD], p_contents[EVIDENCE_ID].toInt(), p_contents[TEXT_COLOR].toInt(), DISPLAY_ONLY, sender);
   }
+}
+
+void Courtroom::skip_demo_chat_queue()
+{
+  if (text_queue_timer->isActive())
+    text_queue_timer->stop();
+  skip_chatmessage_queue();
+  m_interruptNextChatmessage = true;
+}
+
+void Courtroom::clear_demo_chat_queue()
+{
+  if (text_queue_timer->isActive())
+    text_queue_timer->stop();
+  chatmessage_queue.clear();
+}
+
+void Courtroom::play_demo_music(const QString &song, int channel)
+{
+  if (channel < 0 || channel >= DemoSnapshot::musicChannelCount)
+    return;
+
+  if (song.isEmpty()) {
+    music_player->stop(channel);
+    m_demo_music_tracks[channel].clear();
+    if (channel == 0) {
+      if (music_player->music_watcher.isRunning())
+        music_player->music_watcher.cancel();
+      ui_music_display->hide();
+      ui_music_name->setText(QString());
+    }
+    return;
+  }
+
+  m_demo_music_tracks[channel] = song;
+  if (channel == 0) {
+    if (music_player->music_watcher.isRunning())
+      music_player->music_watcher.cancel();
+    QString songClear = QUrl(song).fileName();
+    songClear = songClear.left(songClear.lastIndexOf('.'));
+    ui_music_display->show();
+    ui_music_name->setText(tr("[LOADING] %1").arg(songClear));
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+    music_player->music_watcher.setFuture(QtConcurrent::run(
+        music_player, &AOMusicPlayer::play, song, channel, false, 0));
+#else
+    music_player->music_watcher.setFuture(QtConcurrent::run(
+        &AOMusicPlayer::play, music_player, song, channel, false, 0));
+#endif
+  }
+  else {
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+    QtConcurrent::run(music_player, &AOMusicPlayer::play, song, channel, false,
+                      0);
+#else
+    QtConcurrent::run(&AOMusicPlayer::play, music_player, song, channel, false,
+                      0);
+#endif
+  }
+}
+
+void Courtroom::clearDemoMusic()
+{
+  for (int channel = 0; channel < DemoSnapshot::musicChannelCount; ++channel) {
+    if (music_player->music_watcher.isRunning())
+      music_player->music_watcher.cancel();
+    music_player->stop(channel);
+    m_demo_music_tracks[channel].clear();
+  }
+  ui_music_display->hide();
+  ui_music_name->setText(QString());
+}
+
+void Courtroom::resetDemoState()
+{
+  resetDemoEnvironment();
+  clearDemoMusic();
+}
+
+void Courtroom::resetDemoEnvironment()
+{
+  if (text_delay_timer->isActive())
+    text_delay_timer->stop();
+  if (text_queue_timer->isActive())
+    text_queue_timer->stop();
+  if (chat_tick_timer->isActive())
+    chat_tick_timer->stop();
+  if (sfx_delay_timer->isActive())
+    sfx_delay_timer->stop();
+  chatmessage_queue.clear();
+  m_interruptNextChatmessage = false;
+
+  selected_side.clear();
+  current_side.clear();
+  current_desk.clear();
+  server_overlay.clear();
+  current_background = QStringLiteral("default");
+  // Displaying the background clears actors and animations like an area transfer.
+  set_background(current_background, true);
+
+  defense_bar_state = 0;
+  prosecution_bar_state = 0;
+  ui_defense_bar->set_image(QStringLiteral("defensebar0"));
+  ui_prosecution_bar->set_image(QStringLiteral("prosecutionbar0"));
+
+  current_evidence_global = true;
+  global_evidence_list.clear();
+  local_evidence_list.clear();
+  set_evidence_page();
+
+  judge_state = POS_DEPENDENT;
+  show_judge_controls(false);
+
+  for (int id = 0; id < DemoSnapshot::clockCount; ++id) {
+    if (ui_clock[id] != nullptr) {
+      ui_clock[id]->reset();
+      ui_clock[id]->hide();
+    }
+  }
+  m_current_clock = 0;
+  ui_rp_clock->hide();
+}
+
+void Courtroom::restoreDemoSnapshot(const DemoSnapshot &snapshot)
+{
+  resetDemoEnvironment();
+
+  set_background(snapshot.background, false);
+  set_side(snapshot.selectedSide);
+  server_overlay = snapshot.overlay;
+
+  const QString pendingBackground = current_background;
+  current_background = snapshot.visibleBackground.isEmpty()
+                           ? pendingBackground
+                           : snapshot.visibleBackground;
+  set_scene(snapshot.showDesk, snapshot.sceneSide);
+  current_background = pendingBackground;
+
+  defense_bar_state = snapshot.defenseBar;
+  prosecution_bar_state = snapshot.prosecutionBar;
+  ui_defense_bar->set_image(
+      QStringLiteral("defensebar") + QString::number(defense_bar_state));
+  ui_prosecution_bar->set_image(
+      QStringLiteral("prosecutionbar") +
+      QString::number(prosecution_bar_state));
+
+  current_evidence_global = true;
+  global_evidence_list = snapshot.evidence;
+  local_evidence_list = snapshot.evidence;
+  set_evidence_page();
+
+  judge_state = static_cast<JudgeState>(snapshot.judgeState);
+  if (judge_state == POS_DEPENDENT)
+    set_judge_buttons();
+  else
+    show_judge_controls(judge_state == SHOW_CONTROLS);
+
+  for (int channel = 0; channel < DemoSnapshot::musicChannelCount; ++channel) {
+    const QString &track = snapshot.musicTracks.at(channel);
+    if (m_demo_music_tracks[channel] == track)
+      continue;
+    play_demo_music(track, channel);
+  }
+
+  for (int id = 0; id < DemoSnapshot::clockCount; ++id) {
+    if (ui_clock[id] == nullptr)
+      continue;
+    const DemoClockState &state = snapshot.clocks.at(id);
+    AOClockLabel *clock = ui_clock[id];
+    const std::chrono::milliseconds interval =
+        state.clockInterval > std::chrono::milliseconds::zero()
+            ? state.clockInterval
+            : std::chrono::milliseconds(1000 / 60);
+    clock->reset();
+    clock->set_interval(static_cast<qint64>(
+        interval / std::chrono::milliseconds(1)));
+    clock->set_format(state.format, state.remainingMs);
+    clock->set(state.remainingMs, true);
+    if (state.running && state.remainingMs > 0)
+      clock->start();
+    clock->setVisible(state.visible);
+  }
+
+  if (snapshot.rpClockSet)
+    handle_clock(QString::number(snapshot.rpClock));
 }
 
 void Courtroom::unpack_chatmessage(QStringList p_contents)
@@ -2719,6 +2914,8 @@ void Courtroom::unpack_chatmessage(QStringList p_contents)
   chat_tick_timer->stop();
   if (ui_vp_evidence_display->last_evidence_index != m_chatmessage[EVIDENCE_ID].toInt())
     ui_vp_evidence_display->reset();
+
+  emit chatMessageStarted();
 
   // This chat msg is not objection so we're not waiting on the objection animation to finish to display the character.
   if (!handle_objection()) {
@@ -4281,6 +4478,7 @@ void Courtroom::start_chat_ticking()
       delay = 1; // Makes Emote Queue less likely to desync
     if (delay > 0 && !text_queue_timer->isActive())
       text_queue_timer->start(delay);
+    emit chatMessageFinished();
     return;
   }
 
@@ -4367,6 +4565,7 @@ void Courtroom::chat_tick()
     }
     ui_vp_chat_arrow->transform_mode = ao_app->get_misc_scaling(f_custom_theme);
     ui_vp_chat_arrow->load_image("chat_arrow", f_custom_theme); // Chat stopped being processed, indicate that.
+    emit chatMessageFinished();
     QString f_message_filtered = filter_ic_text(f_message, true, -1, m_chatmessage[TEXT_COLOR].toInt());
     for (int c = 0; c < max_colors; ++c) {
       additive_previous = additive_previous.replace("$c" + QString::number(c), char_color_rgb_list.at(c).name(QColor::HexRgb));
@@ -4687,6 +4886,7 @@ void Courtroom::handle_song(QStringList *p_contents)
   int effect_flags = 0; // No effects by default - vanilla functionality
 
   QString f_song = f_contents.at(0);
+  const QString packet_song = f_song;
   QString f_song_clear = QUrl(f_song).fileName();
   f_song_clear = f_song_clear.left(f_song_clear.lastIndexOf('.'));
 
@@ -4717,6 +4917,11 @@ void Courtroom::handle_song(QStringList *p_contents)
   }
 
   bool is_stop = (f_song == "~stop.mp3");
+  if (channel >= 0) {
+    const int trackChannel = channel % DemoSnapshot::musicChannelCount;
+    m_demo_music_tracks[trackChannel] =
+        packet_song == QStringLiteral("~stop.mp3") ? QString() : packet_song;
+  }
   if (n_char >= 0 && n_char < char_list.size()) {
     QString str_char = char_list.at(n_char).name;
     QString str_show = ao_app->get_showname(str_char);
@@ -6544,6 +6749,9 @@ void Courtroom::on_guilty_clicked()
 
 void Courtroom::on_change_character_clicked()
 {
+  if (ao_app->demo_mode)
+    return;
+
   sfx_player->set_muted(true);
   blip_player->set_muted(true);
   ui_vp_video->set_muted(true);

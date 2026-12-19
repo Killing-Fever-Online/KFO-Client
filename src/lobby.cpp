@@ -17,6 +17,7 @@
 #include <QVersionNumber>
 #include <QDesktopServices>
 #include <QJsonDocument>
+#include <QMessageBox>
 
 #include <QUiLoader>
 #include <qheaderview.h>
@@ -214,7 +215,7 @@ void Lobby::loadUI()
 
   FROM_UI(QTreeWidget, demo_tree);
   connect(ui_demo_tree, &QTreeWidget::itemClicked, this,
-          &Lobby::on_demo_clicked);
+          &Lobby::on_demo_selected);
   connect(ui_demo_tree, &QTreeWidget::itemDoubleClicked, this,
           &Lobby::on_list_doubleclicked);
 
@@ -268,6 +269,9 @@ void Lobby::loadUI()
     }
     else {
       join_after_connect = false;
+      demo_launch_pending = false;
+      ui_demo_tree->setEnabled(true);
+      ui_load_demo_button->setEnabled(true);
       ui_server_player_count_lbl->setText(tr("Couldn't connect."));
       ui_connect_button->setEnabled(true);
     }
@@ -314,17 +318,20 @@ void Lobby::loadUI()
 
 void Lobby::on_load_demo_released()
 {
-  ao_app->demo_server->start_server();
-  server_type demo_server;
-  demo_server.ip = "127.0.0.1";
-  demo_server.port = ao_app->demo_server->port;
-  ao_app->demo_server->open_file();
-  net_manager->connect_to_server(demo_server);
+  if (demo_launch_pending)
+    return;
+  if (!ao_app->demo_server->open_file())
+    return;
+  start_demo_connection();
 }
 
 void Lobby::on_refresh_released()
 {
-  net_manager->get_server_list(std::bind(&Lobby::list_servers, this));
+  QPointer<Lobby> lobby(this);
+  net_manager->get_server_list([lobby]() {
+    if (lobby)
+      lobby->list_servers();
+  });
   get_motd();
   list_favorites();
 }
@@ -510,8 +517,7 @@ bool Lobby::connect_to_selected_server()
 void Lobby::on_connect_released()
 {
   if (current_page == DEMOS) {
-    ui_server_player_count_lbl->setText(tr("Joining Server..."));
-    net_manager->join_to_server();
+    activate_selected_demo();
     return;
   }
 
@@ -520,12 +526,10 @@ void Lobby::on_connect_released()
 
 void Lobby::on_list_doubleclicked(QTreeWidgetItem *p_item, int column)
 {
-  Q_UNUSED(p_item)
   Q_UNUSED(column)
 
   if (current_page == DEMOS) {
-    ui_server_player_count_lbl->setText(tr("Joining Server..."));
-    net_manager->join_to_server();
+    activate_demo_path(demo_path_for_item(p_item));
     return;
   }
 
@@ -585,23 +589,66 @@ void Lobby::on_server_search_edited(QString p_text)
   }
 }
 
-void Lobby::on_demo_clicked(QTreeWidgetItem *item, int column)
+QString Lobby::demo_path_for_item(QTreeWidgetItem *item) const
+{
+  if (!item)
+    return QString();
+  return QStringLiteral("%1/logs/%2/%3")
+      .arg(get_app_dir_path(),
+           item->data(0, Qt::DisplayRole).toString(),
+           item->data(1, Qt::DisplayRole).toString());
+}
+
+void Lobby::on_demo_selected(QTreeWidgetItem *item, int column)
 {
   Q_UNUSED(column)
 
-  if (item == nullptr) {
+  if (!item || demo_launch_pending)
     return;
+
+  const QString path = demo_path_for_item(item);
+  ui_server_player_count_lbl->setText(tr("Demo selected"));
+  ui_server_description_text->setText(path);
+  ui_server_description_text->moveCursor(QTextCursor::Start);
+  ui_connect_button->setEnabled(true);
+}
+
+bool Lobby::start_demo_connection()
+{
+  if (demo_launch_pending)
+    return false;
+  if (!ao_app->demo_server->start_server()) {
+    ui_server_player_count_lbl->setText(tr("Could not start demo server."));
+    return false;
   }
 
-  QString l_filepath = (get_app_dir_path() + "/logs/%1/%2")
-                           .arg(item->data(0, Qt::DisplayRole).toString(),
-                                item->data(1, Qt::DisplayRole).toString());
-  ao_app->demo_server->start_server();
+  join_after_connect = true;
+  demo_launch_pending = true;
+  ui_demo_tree->setEnabled(false);
+  ui_load_demo_button->setEnabled(false);
+  ui_server_player_count_lbl->setText(tr("Connecting..."));
+  ui_connect_button->setEnabled(false);
+
   server_type demo_server;
   demo_server.ip = "127.0.0.1";
   demo_server.port = ao_app->demo_server->port;
-  ao_app->demo_server->set_demo_file(l_filepath);
   net_manager->connect_to_server(demo_server);
+  return true;
+}
+
+bool Lobby::activate_demo_path(const QString &filepath)
+{
+  if (demo_launch_pending || filepath.isEmpty())
+    return false;
+  ao_app->demo_server->set_demo_file(filepath);
+  return start_demo_connection();
+}
+
+bool Lobby::activate_selected_demo()
+{
+  if (demo_launch_pending)
+    return false;
+  return activate_demo_path(demo_path_for_item(ui_demo_tree->currentItem()));
 }
 
 void Lobby::onReloadThemeRequested()
@@ -619,7 +666,11 @@ void Lobby::onSettingsRequested()
   connect(&options, &AOOptionsDialog::reloadThemeRequest, this,
           &Lobby::onReloadThemeRequested);
   options.exec();
-  net_manager->get_server_list(std::bind(&Lobby::list_servers, this));
+  QPointer<Lobby> lobby(this);
+  net_manager->get_server_list([lobby]() {
+    if (lobby)
+      lobby->list_servers();
+  });
 }
 
 void Lobby::list_servers()

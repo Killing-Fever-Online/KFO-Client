@@ -37,6 +37,7 @@ class Options;
 class MountManager;
 class PackageInstaller;
 class ArchiveDropHandler;
+class DemoControlWindow;
 
 class VPath : QString {
   using QString::QString;
@@ -97,6 +98,7 @@ public:
 
   void call_settings_menu(int initial_tab);
   void call_announce_menu(Courtroom *court);
+  void show_demo_controls();
 
   qint64 latency = 0;
   QString window_title;
@@ -130,6 +132,7 @@ public:
   int client_id = 0;
 
   QString server_software = "";
+  bool demo_mode = false;
 
   int char_list_size = 0;
   int loaded_chars = 0;
@@ -413,6 +416,7 @@ public:
 
   QElapsedTimer demo_timer;
   DemoServer* demo_server = nullptr;
+  DemoControlWindow *demo_controls = nullptr;
 
 private:
   const QString GENERATION = "KFO";

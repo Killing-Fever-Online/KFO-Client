@@ -1,4 +1,5 @@
 #include "aoapplication.h"
+#include "widgets/demo_control_window.h"
 
 #include "archive_drop_handler.h"
 #include "bassmidi.h"
@@ -20,6 +21,7 @@
 #include <QMessageBox>
 #include <QSet>
 #include <QUrl>
+#include <QWindow>
 
 static QtMessageHandler original_message_handler;
 static AOApplication *message_handler_context;
@@ -93,6 +95,8 @@ AOApplication::~AOApplication()
 {
   destruct_lobby();
   destruct_courtroom();
+  delete demo_controls;
+  demo_controls = nullptr;
   delete discord;
   qInstallMessageHandler(original_message_handler);
 }
@@ -103,6 +107,9 @@ void AOApplication::construct_lobby()
     qWarning() << "lobby was attempted constructed when it already exists";
     return;
   }
+
+  demo_mode = false;
+  server_software.clear();
 
   w_lobby = new Lobby(this, net_manager);
   lobby_constructed = true;
@@ -115,10 +122,43 @@ void AOApplication::construct_lobby()
   if (Options::getInstance().discordEnabled())
     discord->state_lobby();
 
+  if (demo_controls)
+    demo_controls->setPlayer(nullptr);
   if (demo_server)
-      demo_server->deleteLater();
+    demo_server->deleteLater();
   demo_server = new DemoServer(this);
+
+  if (!demo_controls)
+    demo_controls = new DemoControlWindow();
+  demo_controls->setPlayer(demo_server->player());
+  connect(demo_server, &DemoServer::show_controls_requested, this,
+          &AOApplication::show_demo_controls);
+  connect(demo_server, &DemoServer::session_ended, this, [this]() {
+    if (demo_controls)
+      demo_controls->hide();
+  });
+
   w_lobby->show();
+}
+
+void AOApplication::show_demo_controls()
+{
+  if (!demo_controls || !demo_server || !demo_server->player() ||
+      !demo_server->player()->hasFile()) {
+    return;
+  }
+  demo_controls->winId();
+  QWidget *mainWindow = courtroom_constructed
+                            ? static_cast<QWidget *>(w_courtroom)
+                            : static_cast<QWidget *>(w_lobby);
+  if (mainWindow && mainWindow->windowHandle() &&
+      demo_controls->windowHandle()) {
+    demo_controls->windowHandle()->setTransientParent(
+        mainWindow->windowHandle());
+  }
+  demo_controls->show();
+  demo_controls->raise();
+  demo_controls->activateWindow();
 }
 
 void AOApplication::destruct_lobby()
@@ -128,6 +168,8 @@ void AOApplication::destruct_lobby()
     return;
   }
 
+  if (demo_controls)
+    demo_controls->hide();
   delete w_lobby;
   w_lobby = nullptr;
   lobby_constructed = false;
@@ -231,6 +273,19 @@ void AOApplication::construct_courtroom()
   if (demo_server != nullptr) {
     QObject::connect(demo_server, &DemoServer::skip_timers,
                      w_courtroom, &Courtroom::skip_clocks);
+    QObject::connect(demo_server->player(), &DemoPlayer::skipChatQueueRequested,
+                     w_courtroom, &Courtroom::skip_demo_chat_queue);
+    QObject::connect(demo_server->player(), &DemoPlayer::resetClientRequested,
+                     w_courtroom, &Courtroom::resetDemoState);
+    QObject::connect(demo_server->player(),
+                     &DemoPlayer::snapshotRestoreRequested, w_courtroom,
+                     &Courtroom::restoreDemoSnapshot);
+    QObject::connect(w_courtroom, &Courtroom::chatMessageStarted,
+                     demo_server->player(), &DemoPlayer::onChatMessageStarted,
+                     Qt::QueuedConnection);
+    QObject::connect(w_courtroom, &Courtroom::chatMessageFinished,
+                     demo_server->player(), &DemoPlayer::onChatMessageFinished,
+                     Qt::QueuedConnection);
   }
   else {
     qWarning() << "demo server did not exist during courtroom construction";
@@ -244,6 +299,8 @@ void AOApplication::destruct_courtroom()
     return;
   }
 
+  if (demo_controls)
+    demo_controls->hide();
   delete w_courtroom;
   w_courtroom = nullptr;
   courtroom_constructed = false;

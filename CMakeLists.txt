@@ -44,7 +44,10 @@ qt_add_executable(Attorney_Online
   src/courtroom.h
   src/datatypes.h
   src/debug_functions.h
+  src/demobookmark.h
+  src/demoplayer.h
   src/demoserver.h
+  src/demosnapshot.h
   src/eventfilters.h
   src/file_functions.h
   src/hardware_functions.h
@@ -63,6 +66,7 @@ qt_add_executable(Attorney_Online
   src/video/videoscreen.h
   src/widgets/add_server_dialog.h
   src/widgets/aooptionsdialog.h
+  src/widgets/demo_control_window.h
   src/widgets/direct_connect_dialog.h
   src/widgets/edit_server_dialog.h
   src/widgets/moderator_dialog.h
@@ -91,7 +95,10 @@ src/aoapplication.cpp
   src/chatlogpiece.cpp
   src/courtroom.cpp
   src/debug_functions.cpp
+  src/demobookmark.cpp
+  src/demoplayer.cpp
   src/demoserver.cpp
+  src/demosnapshot.cpp
   src/discord_rich_presence.cpp
   src/emotes.cpp
   src/evidence.cpp
@@ -113,6 +120,7 @@ src/aoapplication.cpp
   src/video/videoscreen.cpp
   src/widgets/add_server_dialog.cpp
   src/widgets/aooptionsdialog.cpp
+  src/widgets/demo_control_window.cpp
   src/widgets/direct_connect_dialog.cpp
   src/widgets/edit_server_dialog.cpp
   src/widgets/moderator_dialog.cpp
