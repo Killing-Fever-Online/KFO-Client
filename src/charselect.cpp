@@ -128,14 +128,17 @@ void Courtroom::set_char_select_page()
   QPoint f_spacing =
       ao_app->get_button_spacing("char_button_spacing", "courtroom_design.ini");
 
-  int s_button_size = static_cast<int>(button_width * Options::getInstance().themeScalingFactor());
+  const int s_button_size = qMax(
+      1, static_cast<int>(button_width * Options::getInstance().themeScalingFactor()));
+  const int column_stride = f_spacing.x() + s_button_size;
+  const int row_stride = f_spacing.y() + s_button_size;
 
-  char_columns =
-      ((ui_char_buttons->width() - s_button_size) / (f_spacing.x() + s_button_size)) +
-      1;
-  char_rows = ((ui_char_buttons->height() - s_button_size) /
-               (f_spacing.y() + s_button_size)) +
-              1;
+  char_columns = column_stride > 0
+      ? qMax(1, (ui_char_buttons->width() - s_button_size) / column_stride + 1)
+      : 1;
+  char_rows = row_stride > 0
+      ? qMax(1, (ui_char_buttons->height() - s_button_size) / row_stride + 1)
+      : 1;
   max_chars_on_page = qMax(1, char_columns * char_rows);
 
   for (AOCharButton *i_button : std::as_const(ui_char_button_list)) {
@@ -296,7 +299,8 @@ void Courtroom::put_button_in_place(int starting, int chars_on_this_page)
   int x_mod_count = 0;
   int y_mod_count = 0;
 
-  int size = static_cast<int>(button_width * Options::getInstance().themeScalingFactor());
+  const int size = qMax(
+      1, static_cast<int>(button_width * Options::getInstance().themeScalingFactor()));
   for (int i = 0; i < chars_on_this_page; ++i) {
     const int char_id = ui_char_button_list_filtered.at(starting + i);
     AOCharButton *char_button = ui_char_button_list.at(i);
