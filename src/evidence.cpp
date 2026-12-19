@@ -211,14 +211,20 @@ void Courtroom::refresh_evidence()
   int y_spacing = f_spacing.y();
   int y_mod_count = 0;
 
-  evidence_columns = ((ui_evidence_buttons->width() - button_width) /
-                      (x_spacing + button_width)) +
-                     1;
-  evidence_rows = ((ui_evidence_buttons->height() - button_height) /
-                   (y_spacing + button_height)) +
-                  1;
+  const int x_stride = x_spacing + button_width;
+  const int y_stride = y_spacing + button_height;
+  if (x_stride <= 0 || y_stride <= 0)
+  {
+    evidence_columns = 1;
+    evidence_rows = 1;
+    max_evidence_on_page = 1;
+    ui_evidence_buttons->hide();
+    return;
+  }
 
-  max_evidence_on_page = evidence_columns * evidence_rows;
+  evidence_columns = qMax(1, (ui_evidence_buttons->width() - button_width) / x_stride + 1);
+  evidence_rows = qMax(1, (ui_evidence_buttons->height() - button_height) / y_stride + 1);
+  max_evidence_on_page = qMax(1, evidence_columns * evidence_rows);
 
   for (int n = 0; n < max_evidence_on_page; ++n) {
     int x_pos = (button_width + x_spacing) * x_mod_count;
@@ -313,6 +319,7 @@ void Courtroom::set_evidence_list(QVector<evi_type> &p_evi_list)
 
 void Courtroom::set_evidence_page()
 {
+  max_evidence_on_page = qMax(1, max_evidence_on_page);
   int total_evidence = local_evidence_list.size();
 
   ui_evidence_left->hide();

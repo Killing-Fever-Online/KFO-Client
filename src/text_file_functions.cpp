@@ -5,7 +5,12 @@
 
 QStringList AOApplication::get_list_file(VPath path)
 {
-  return get_list_file(get_real_path(path));
+  const QString resolved = get_real_path(path);
+  if (resolved.isEmpty())
+  {
+    requestExactPaths(QVector<VPath>{path});
+  }
+  return get_list_file(resolved);
 }
 
 QStringList AOApplication::get_list_file(QString p_file)

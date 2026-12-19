@@ -315,24 +315,24 @@ bool CharLayer::download_image(QString p_filename, QString p_charname, bool p_is
   m_request_preanim = p_is_preanim;
   m_reload_on_finish = p_reload_on_finish;
   QVector<VPath> pathlist = ao_app->get_emote_paths(p_filename, p_charname, p_is_preanim);
-  QString resolved = ao_app->get_image_path(pathlist);
 
   int dl_count = 0;
-  if ((resolved.isEmpty() || resolved.contains("/placeholder"))
-      && ao_app->webcache()->remoteAssetsActive())
+  if (ao_app->webcache()->remoteAssetsActive())
   {
     for (int i = 0; i < 4 && i < pathlist.size(); ++i)
     {
-      const QString path = pathlist[i].toQString();
-      if (!path.isEmpty())
+      const VPath &path = pathlist[i];
+      if (path.toQString().isEmpty() || !ao_app->get_image_suffix(path).isEmpty())
       {
-        const QString lowerPath =
-            ao_app->webcache()->requestAsset(AssetClass::Emote, path);
-        if (!lowerPath.isEmpty())
-        {
-          m_pending_paths.insert(lowerPath);
-          ++dl_count;
-        }
+        continue;
+      }
+
+      const QString lowerPath =
+          ao_app->webcache()->requestAsset(AssetClass::Emote, path.toQString());
+      if (!lowerPath.isEmpty())
+      {
+        m_pending_paths.insert(lowerPath);
+        ++dl_count;
       }
     }
   }
@@ -429,35 +429,37 @@ void CharLayer::on_webcache_download_failed(const QString &relativePath)
 bool SplashLayer::download_image(QString p_filename, QString p_charname,
                                  QString p_miscname, bool p_reload_on_finish)
 {
-  QString final_image = ao_app->get_image(p_filename,
+  m_pending_path.clear();
+  m_pending_filename = p_filename;
+  m_pending_charname = p_charname;
+  m_pending_miscname = p_miscname;
+  m_reload_on_finish = p_reload_on_finish;
+
+  if (!ao_app->webcache()->remoteAssetsActive())
+  {
+    return false;
+  }
+
+  const QVector<VPath> pathlist = ao_app->get_asset_paths(p_filename,
       Options::getInstance().theme(), Options::getInstance().subTheme(),
       ao_app->default_theme, p_miscname, p_charname, "placeholder");
-
-  if ((final_image.isEmpty() || final_image.contains("/placeholder"))
-      && ao_app->webcache()->remoteAssetsActive())
+  for (const VPath &path : pathlist)
   {
-    m_pending_filename = p_filename;
-    m_pending_charname = p_charname;
-    m_pending_miscname = p_miscname;
-    m_reload_on_finish = p_reload_on_finish;
-
-    const QVector<VPath> pathlist = ao_app->get_asset_paths(p_filename,
-        Options::getInstance().theme(), Options::getInstance().subTheme(),
-        ao_app->default_theme, p_miscname, p_charname, "placeholder");
-    for (const VPath &path : pathlist)
+    if (path.toQString().contains("placeholder"))
     {
-      if (path.toQString().contains("placeholder"))
-      {
-        continue;
-      }
+      continue;
+    }
+    if (!ao_app->get_image_suffix(path).isEmpty())
+    {
+      return false;
+    }
 
-      const QString lowerPath =
-          ao_app->webcache()->requestAsset(AssetClass::Emote, path.toQString());
-      if (!lowerPath.isEmpty())
-      {
-        m_pending_path = lowerPath;
-        return true;
-      }
+    const QString lowerPath =
+        ao_app->webcache()->requestAsset(AssetClass::Emote, path.toQString());
+    if (!lowerPath.isEmpty())
+    {
+      m_pending_path = lowerPath;
+      return true;
     }
   }
 
@@ -581,11 +583,10 @@ void StickerLayer::load_image(QString p_charname)
   transform_mode = ao_app->get_misc_scaling(p_miscname);
   QString final_image = ao_app->get_image("sticker/" + p_charname, Options::getInstance().theme(), Options::getInstance().subTheme(), ao_app->default_theme, p_miscname);
 
-  if ((final_image.isEmpty() || final_image.contains("/placeholder"))
-      && ao_app->webcache()->remoteAssetsActive())
+  m_pending_path.clear();
+  m_pending_charname = p_charname;
+  if (ao_app->webcache()->remoteAssetsActive())
   {
-    m_pending_charname = p_charname;
-
     const QVector<VPath> pathlist = ao_app->get_asset_paths("sticker/" + p_charname,
         Options::getInstance().theme(), Options::getInstance().subTheme(),
         ao_app->default_theme, p_miscname, "", "placeholder");
@@ -594,6 +595,10 @@ void StickerLayer::load_image(QString p_charname)
       if (path.toQString().contains("placeholder"))
       {
         continue;
+      }
+      if (!ao_app->get_image_suffix(path).isEmpty())
+      {
+        break;
       }
 
       const QString lowerPath =

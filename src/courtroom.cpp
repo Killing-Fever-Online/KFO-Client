@@ -2738,6 +2738,7 @@ bool Courtroom::prefetch_pending_chatmessage_assets()
 
   // download the main player
   dl_count += ui_vp_player_char->download_image(pending_chatmessage[PRE_EMOTE], pending_chatmessage[CHAR_NAME], true, false);
+  dl_count += ui_vp_player_char->download_image("(c)" + pending_chatmessage[PRE_EMOTE], pending_chatmessage[CHAR_NAME], true, false);
   dl_count += ui_vp_player_char->download_image("(b)" + pending_chatmessage[EMOTE], pending_chatmessage[CHAR_NAME], false, false);
   dl_count += ui_vp_player_char->download_image("(a)" + pending_chatmessage[EMOTE], pending_chatmessage[CHAR_NAME], false, false);
 
@@ -7148,6 +7149,23 @@ Courtroom::~Courtroom()
 
 void Courtroom::on_webcache_file_downloaded(const QString &relativePath)
 {
+  if (relativePath.endsWith("/sounds.ini") || relativePath.endsWith("/soundlist.ini"))
+  {
+    set_sfx_dropdown();
+  }
+
+  if (relativePath.endsWith("courtroom_design.ini"))
+  {
+    refresh_emotes();
+    refresh_evidence();
+    set_emote_page();
+    set_evidence_page();
+    if (ui_char_select_background->isVisible())
+    {
+      set_char_select_page();
+    }
+  }
+
   if (pending_chatmessage.isEmpty() && !m_pending_fx_path.isEmpty())
   {
     do_effect(m_pending_fx_path, m_pending_fx_sound,

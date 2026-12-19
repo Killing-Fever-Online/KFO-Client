@@ -71,6 +71,7 @@ void Courtroom::refresh_emotes()
       ao_app->get_button_spacing("emote_button_size", "courtroom_design.ini");
 
   if (ui_emotes->width() == 0 || ui_emotes->height() == 0) { // Workaround for a nasty crash
+    max_emotes_on_page = 1;
     ui_emotes->hide();
     return;
   }
@@ -82,13 +83,21 @@ void Courtroom::refresh_emotes()
   const int button_height = p_point.y();
   int y_spacing = f_spacing.y();
   int y_mod_count = 0;
+  const int x_stride = x_spacing + button_width;
+  const int y_stride = y_spacing + button_height;
 
-  emote_columns =
-      ((ui_emotes->width() - button_width) / (x_spacing + button_width)) + 1;
-  emote_rows =
-      ((ui_emotes->height() - button_height) / (y_spacing + button_height)) + 1;
+  if (button_width <= 0 || button_height <= 0 || x_stride <= 0 || y_stride <= 0)
+  {
+    emote_columns = 1;
+    emote_rows = 1;
+    max_emotes_on_page = 1;
+    ui_emotes->hide();
+    return;
+  }
 
-  max_emotes_on_page = emote_columns * emote_rows;
+  emote_columns = qMax(1, (ui_emotes->width() - button_width) / x_stride + 1);
+  emote_rows = qMax(1, (ui_emotes->height() - button_height) / y_stride + 1);
+  max_emotes_on_page = qMax(1, emote_columns * emote_rows);
 
   QString selected_image = ao_app->get_image_suffix(ao_app->get_theme_path("emote_selected", ""), true);
 
@@ -122,6 +131,7 @@ void Courtroom::refresh_emotes()
 
 void Courtroom::set_emote_page()
 {
+  max_emotes_on_page = qMax(1, max_emotes_on_page);
   int total_emotes = ao_app->get_emote_number(current_char);
 
   ui_emote_left->hide();
