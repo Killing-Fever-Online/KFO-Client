@@ -4,16 +4,35 @@
 #include "file_functions.h"
 #include "options.h"
 
-#include <QDir>
-#include <QFile>
+#include <QCryptographicHash>
+#include <QDateTime>
+#include <QDirIterator>
 #include <QFileInfo>
-#include <QJsonArray>
-#include <QJsonDocument>
-#include <QJsonObject>
-#include <QJsonParseError>
+#include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QSaveFile>
 #include <QTimer>
 #include <QUrl>
+
+#include <limits>
+
+namespace {
+constexpr quint64 independentGeneration = std::numeric_limits<quint64>::max();
+const auto localPathAttribute =
+    static_cast<QNetworkRequest::Attribute>(QNetworkRequest::User);
+const auto relativePathAttribute =
+    static_cast<QNetworkRequest::Attribute>(QNetworkRequest::User + 1);
+const auto generationAttribute =
+    static_cast<QNetworkRequest::Attribute>(QNetworkRequest::User + 2);
+
+QString withTrailingSlash(QString path)
+{
+  if (!path.endsWith('/')) {
+    path += '/';
+  }
+  return path;
+}
+}
 
 WebCache::WebCache(AOApplication *parent)
     : QObject(parent)
@@ -21,16 +40,18 @@ WebCache::WebCache(AOApplication *parent)
     , m_network_manager(new QNetworkAccessManager(this))
     , m_extensions_manager(new QNetworkAccessManager(this))
 {
-  connect(m_network_manager, &QNetworkAccessManager::finished, this, &WebCache::onDownloadFinished);
-  resetDefaultExtensions();
+  connect(m_network_manager, &QNetworkAccessManager::finished,
+          this, &WebCache::onDownloadFinished);
 }
-
-WebCache::~WebCache()
-{}
 
 QString WebCache::cacheDir() const
 {
   return QCoreApplication::applicationDirPath() + "/webcache/";
+}
+
+bool WebCache::remoteAssetsActive() const
+{
+  return Options::getInstance().webcacheEnabled() && !ao_app->asset_url.isEmpty();
 }
 
 int WebCache::pendingDownloads() const
@@ -38,558 +59,379 @@ int WebCache::pendingDownloads() const
   return m_pending_downloads.size();
 }
 
-bool WebCache::isPending(const QString &relativePath) const
-{
-  const QString lowerPath = normalizeRelativePath(relativePath);
-  if (lowerPath.isEmpty())
-  {
-    return false;
-  }
-  return m_pending_downloads.contains(lowerPath);
-}
-
 QString WebCache::cacheSubdir() const
 {
-  QString assetUrl = ao_app->asset_url;
-  if (assetUrl.isEmpty())
-  {
-    return QString();
+  const QUrl url(ao_app->asset_url);
+  if (!url.isValid() || url.host().isEmpty()
+      || (url.scheme() != "http" && url.scheme() != "https")
+      || url.path().split('/').contains("..")) {
+    return {};
   }
-
-  // Extract host and path from asset URL (e.g., "https://direct.grave.wine/base/" -> "direct.grave.wine/base/")
-  QUrl url(assetUrl);
-  QString subdir = url.host() + url.path();
-
-  // Ensure it ends with /
-  if (!subdir.endsWith('/'))
-  {
-    subdir += '/';
-  }
-
-  return subdir;
-}
-
-void WebCache::resetDefaultExtensions()
-{
-  m_extensions = {
-      {"charicon_extensions", {".png", ".webp"}},
-      {"emote_extensions", {".gif", ".png", ".apng", ".webp", ".webp.static"}},
-      {"emotions_extensions", {".png", ".webp"}},
-      {"background_extensions", {".png", ".gif", ".webp", ".apng"}},
-      {"sfx_extensions", {".opus", ".ogg", ".mp3", ".wav"}},
-      {"blip_extensions", {".opus", ".ogg", ".mp3", ".wav"}},
-      {"music_extensions", {".opus", ".ogg", ".mp3", ".wav"}},
-  };
+  return withTrailingSlash(url.host() + url.path());
 }
 
 QString WebCache::normalizeRelativePath(const QString &relativePath) const
 {
-  if (relativePath.isEmpty())
-  {
-    return QString();
+  if (relativePath.isEmpty() || relativePath.startsWith('/')
+      || relativePath.contains("://") || relativePath.contains(":/")) {
+    return {};
   }
 
-  // Reject absolute paths and URLs outright.
-  if (relativePath.startsWith('/') || relativePath.contains("://") || relativePath.contains(":/"))
-  {
-    return QString();
-  }
-
-  QString cleaned = QDir::cleanPath(relativePath);
+  QString cleaned = relativePath;
   cleaned.replace('\\', '/');
-
-  // Reject paths that escape the cache root after normalization.
-  if (cleaned.isEmpty() || cleaned == "." || cleaned == ".." || cleaned.startsWith("../"))
-  {
-    return QString();
+  cleaned = QDir::cleanPath(cleaned);
+  if (cleaned.isEmpty() || cleaned == "." || cleaned == ".."
+      || cleaned.startsWith("../")) {
+    return {};
   }
-
-  return ao_app->lowercasePath(cleaned);
-}
-
-QStringList WebCache::extensions(const QString &category) const
-{
-  return m_extensions.value(category);
-}
-
-bool WebCache::hasServerExtensions() const
-{
-  return m_extensions_loaded;
-}
-
-bool WebCache::hasPendingExtensionsFetch() const
-{
-  return m_extensions_fetching;
+  return cleaned.toLower();
 }
 
 bool WebCache::fetchExtensions()
 {
-  if (!Options::getInstance().webcacheEnabled())
-  {
+  const QUrl url(withTrailingSlash(ao_app->asset_url) + "extensions.json");
+  if (!url.isValid() || url.host().isEmpty()
+      || (url.scheme() != "http" && url.scheme() != "https")) {
     return false;
   }
 
-  QString assetUrl = ao_app->asset_url;
-  if (assetUrl.isEmpty())
-  {
+  const QString urlString = url.toString();
+  if (m_extensions_url == urlString
+      && m_formats.manifestState() != AssetFormats::ManifestState::NoManifest) {
     return false;
   }
 
-  if (!assetUrl.endsWith('/'))
-  {
-    assetUrl += '/';
-  }
-
-  QUrl url(assetUrl + "extensions.json");
-  if (!url.isValid())
-  {
-    return false;
-  }
-
-  // Don't re-fetch the same file repeatedly if the server sends ASS again.
-  if (m_extensions_url == url.toString())
-  {
-    return false;
-  }
-  m_extensions_url = url.toString();
-  // Start from built-in defaults so a partial or failed fetch from a new
-  // server never inherits the previous server's advertised lists. A path that
-  // failed on the previous server may well exist on the new one.
-  m_extensions_loaded = false;
-  m_extensions_fetching = true;
-  resetDefaultExtensions();
+  m_extensions_url = urlString;
+  ++m_generation;
+  m_pending_downloads.clear();
   m_failed_downloads.clear();
+  if (!remoteAssetsActive()) {
+    m_formats.clearManifest();
+    return false;
+  }
+  m_formats.beginFetch();
 
   QNetworkRequest request{url};
-  request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+  request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
+                       QNetworkRequest::NoLessSafeRedirectPolicy);
+  request.setAttribute(generationAttribute, m_generation);
 
-  qDebug() << "WebCache: Fetching extensions from" << url.toString();
+  qDebug() << "WebCache: Fetching extensions from" << url;
   QNetworkReply *reply = m_extensions_manager->get(request);
-  connect(reply, &QNetworkReply::finished, this, [this, reply] {
-    onExtensionsFinished(reply);
-  });
-
-  // Never stall the client indefinitely on a broken asset host.
+  connect(reply, &QNetworkReply::finished, this,
+          [this, reply] { onExtensionsFinished(reply); });
   QTimer::singleShot(5000, reply, [reply] {
-    if (reply->isRunning())
-    {
-      qWarning() << "WebCache: extensions.json request timed out";
+    if (reply->isRunning()) {
       reply->abort();
     }
   });
-
   return true;
 }
 
 void WebCache::onExtensionsFinished(QNetworkReply *reply)
 {
-  if (reply->error() != QNetworkReply::NoError)
-  {
-    qDebug() << "WebCache: Failed to fetch extensions.json -" << reply->errorString();
-    m_extensions_fetching = false;
-    emit extensionsFailed();
+  if (reply->request().attribute(generationAttribute).toULongLong()
+      != m_generation) {
     reply->deleteLater();
     return;
   }
 
-  int statusCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-  if (statusCode != 200)
-  {
-    qDebug() << "WebCache: extensions.json returned status" << statusCode;
-    m_extensions_fetching = false;
+  const auto fail = [this, reply] {
+    m_formats.clearManifest();
     emit extensionsFailed();
     reply->deleteLater();
+  };
+
+  if (reply->error() != QNetworkReply::NoError) {
+    qDebug() << "WebCache: extensions.json failed:" << reply->errorString();
+    fail();
+    return;
+  }
+  if (reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() != 200) {
+    qDebug() << "WebCache: extensions.json returned status"
+             << reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    fail();
+    return;
+  }
+  if (!m_formats.loadManifest(reply->readAll())) {
+    qWarning() << "WebCache: Invalid extensions.json";
+    fail();
     return;
   }
 
-  QJsonParseError parse_error;
-  QJsonDocument document = QJsonDocument::fromJson(reply->readAll(), &parse_error);
-  if (parse_error.error != QJsonParseError::NoError || !document.isObject())
-  {
-    qWarning() << "WebCache: Invalid extensions.json:" << parse_error.errorString();
-    m_extensions_fetching = false;
-    emit extensionsFailed();
-    reply->deleteLater();
-    return;
-  }
-
-  // The server's manifest is authoritative: categories it doesn't advertise
-  // must not silently fall back to the built-in extension guesses.
-  m_extensions.clear();
-
-  const QJsonObject root = document.object();
-  for (auto it = root.begin(); it != root.end(); ++it)
-  {
-    if (!it.value().isArray())
-    {
-      continue;
-    }
-
-    QStringList extension_list;
-    const QJsonArray array = it.value().toArray();
-    for (const QJsonValue &value : array)
-    {
-      if (!value.isString())
-      {
-        continue;
-      }
-
-      QString extension = value.toString().trimmed().toLower();
-      if (extension.isEmpty() || !extension.startsWith('.'))
-      {
-        continue;
-      }
-      extension_list.append(extension);
-    }
-
-    if (!extension_list.isEmpty())
-    {
-      m_extensions.insert(it.key(), extension_list);
-    }
-  }
-
-  m_extensions_loaded = true;
-  m_extensions_fetching = false;
-  qDebug() << "WebCache: Loaded extensions.json with" << m_extensions.size() << "categories";
   emit extensionsLoaded();
   reply->deleteLater();
 }
 
-QString WebCache::resolveOrDownload(const QString &relativePath, const QStringList &suffixes)
+QString WebCache::requestAsset(AssetClass assetClass, const QString &relativePath)
 {
-  const QString lowerPath = resolve(relativePath, suffixes);
-  if (lowerPath.isEmpty())
-  {
-    return QString();
+  if (!remoteAssetsActive()) {
+    return {};
   }
 
-  download(lowerPath);
+  const QString basePath = normalizeRelativePath(relativePath);
+  if (basePath.isEmpty()) {
+    return {};
+  }
+
+  const QString lowerPath =
+      resolveCandidates(m_formats.candidates(basePath, assetClass));
+  if (!lowerPath.isEmpty()) {
+    download(lowerPath);
+  }
   return lowerPath;
 }
 
-QString WebCache::getCachedPath(const QString &relativePath, const QStringList &suffixes) const
+QString WebCache::requestExact(const QString &relativePath)
 {
-  QString lowerPath = normalizeRelativePath(relativePath);
-  if (lowerPath.isEmpty())
-  {
-    return QString();
+  if (!remoteAssetsActive()) {
+    return {};
   }
 
-  QString subdir = cacheSubdir();
-  if (subdir.isEmpty())
-  {
-    return QString();
+  const QString basePath = normalizeRelativePath(relativePath);
+  if (basePath.isEmpty()) {
+    return {};
   }
 
-  // Try each suffix
-  QStringList effectiveSuffixes = suffixes.isEmpty() ? QStringList{""} : suffixes;
-  for (const QString &suffix : effectiveSuffixes)
-  {
-    // Use lowercase path for cache lookup (no percent-encoding in local paths)
-    QString localPath = cacheDir() + subdir + lowerPath + suffix;
+  const QString lowerPath = resolveCandidates({basePath});
+  if (!lowerPath.isEmpty()) {
+    download(lowerPath);
+  }
+  return lowerPath;
+}
 
-    if (!file_exists(localPath))
-    {
-      continue;
-    }
+QString WebCache::urlCachePath(const QString &remoteUrl) const
+{
+  const QUrl url(remoteUrl);
+  if (!url.isValid() || url.host().isEmpty()
+      || (url.scheme() != "http" && url.scheme() != "https")) {
+    return {};
+  }
 
-    if (isExpired(localPath))
-    {
-      continue;
-    }
+  const QString hash = QCryptographicHash::hash(url.toString().toUtf8(),
+                                                 QCryptographicHash::Sha256)
+                           .toHex()
+                           .left(20);
+  QString fileName = QFileInfo(url.path()).fileName().toLower();
+  if (fileName.isEmpty()) {
+    fileName = "asset";
+  }
+  return cacheDir() + "urls/" + hash + "-" + fileName;
+}
 
+QString WebCache::cachedUrlPath(const QString &remoteUrl) const
+{
+  if (!Options::getInstance().assetStreaming()) {
+    return {};
+  }
+
+  const QString localPath = urlCachePath(remoteUrl);
+  if (!localPath.isEmpty() && file_exists(localPath) && !isExpired(localPath)) {
     return localPath;
   }
-
-  return QString();
+  return {};
 }
 
-bool WebCache::isExpired(const QString &localPath) const
+QString WebCache::requestUrl(const QString &remoteUrl)
 {
-  QFileInfo fileInfo(localPath);
-  if (!fileInfo.exists())
-  {
-    return true;
+  if (!Options::getInstance().assetStreaming()) {
+    return {};
   }
 
-  int expiryHours = Options::getInstance().webcacheExpiryHours();
-  // 0 hours means webcache never expires
-  if (expiryHours <= 0)
-  {
-    return false;
+  const QUrl url(remoteUrl);
+  const QString key = url.toString();
+  const QString localPath = urlCachePath(key);
+  if (localPath.isEmpty() || m_failed_downloads.contains(key)) {
+    return {};
   }
-  QDateTime expiryTime = fileInfo.lastModified().addSecs(expiryHours * 3600);
+  if (file_exists(localPath) && !isExpired(localPath)) {
+    return {};
+  }
+  if (m_pending_downloads.contains(key)) {
+    return key;
+  }
 
-  return QDateTime::currentDateTime() > expiryTime;
+  startDownload(key, localPath, key, independentGeneration);
+  return key;
 }
 
-QString WebCache::resolve(const QString &relativePath, const QStringList &suffixes)
+QString WebCache::resolveCandidates(const QStringList &candidates) const
 {
-  // Check if webcache is enabled
-  if (!Options::getInstance().webcacheEnabled())
-  {
-    return "";
+  const QString subdir = cacheSubdir();
+  if (subdir.isEmpty()) {
+    return {};
   }
 
-  // Check if server has an asset URL
-  QString assetUrl = ao_app->asset_url;
-  if (assetUrl.isEmpty())
-  {
-    return "";
-  }
-
-  const QString lowerBasePath = normalizeRelativePath(relativePath);
-  if (lowerBasePath.isEmpty())
-  {
-    return "";
-  }
-
-  // Ensure asset URL ends with /
-  if (!assetUrl.endsWith('/'))
-  {
-    assetUrl += '/';
-  }
-
-  // Get cache subdirectory for this server's asset URL
-  QString subdir = cacheSubdir();
-  if (subdir.isEmpty())
-  {
-    return "";
-  }
-
-  // Try each suffix (like webAO tries multiple extensions)
-  QStringList effectiveSuffixes = suffixes.isEmpty() ? QStringList{""} : suffixes;
-
-  // If the path already has a file extension, try the exact path first.
-  const int lastSlash = lowerBasePath.lastIndexOf('/');
-  if (lowerBasePath.lastIndexOf('.') > lastSlash && !effectiveSuffixes.contains(""))
-  {
-    effectiveSuffixes.prepend("");
-  }
-
-  for (const QString &suffix : effectiveSuffixes)
-  {
-    // .webp.static is a webAO marker for an unprefixed .webp file, not a
-    // literal suffix. Callers that need it handle it explicitly.
-    if (suffix == ".webp.static")
-    {
+  for (const QString &candidate : candidates) {
+    const QString lowerPath = normalizeRelativePath(candidate);
+    if (lowerPath.isEmpty() || m_failed_downloads.contains(lowerPath)) {
       continue;
     }
 
-    QString lowerPath = normalizeRelativePath(lowerBasePath + suffix);
-    if (lowerPath.isEmpty())
-    {
-      continue;
+    const QString localPath = cacheDir() + subdir + lowerPath;
+    if (file_exists(localPath) && !isExpired(localPath)) {
+      return {};
     }
-
-    // Check if already downloading this path
-    if (m_pending_downloads.contains(lowerPath))
-    {
-      return "";
-    }
-
-    // Check if this path previously failed (don't retry within this session)
-    if (m_failed_downloads.contains(lowerPath))
-    {
-      continue; // Try next suffix
-    }
-
-    // Local path uses lowercase without percent-encoding
-    QString localPath = cacheDir() + subdir + lowerPath;
-
-    // Skip if already cached and not expired
-    if (file_exists(localPath) && !isExpired(localPath))
-    {
-      return ""; // Already have a valid cached file
-    }
-
-    // Only try one suffix at a time
     return lowerPath;
   }
-  return "";
+  return {};
 }
+
 
 void WebCache::download(const QString &relativePath)
 {
-  // Check if server has an asset URL
-  QString assetUrl = ao_app->asset_url;
-  if (assetUrl.isEmpty())
-  {
+  const QString lowerPath = normalizeRelativePath(relativePath);
+  const QString subdir = cacheSubdir();
+  if (!remoteAssetsActive() || lowerPath.isEmpty() || subdir.isEmpty()
+      || m_pending_downloads.contains(lowerPath)
+      || m_failed_downloads.contains(lowerPath)) {
     return;
   }
 
-  // Ensure asset URL ends with /
-  if (!assetUrl.endsWith('/'))
-  {
-    assetUrl += '/';
-  }
-
-  // Get cache subdirectory for this server's asset URL
-  QString subdir = cacheSubdir();
-  if (subdir.isEmpty())
-  {
+  const QString localPath = cacheDir() + subdir + lowerPath;
+  if (file_exists(localPath) && !isExpired(localPath)) {
     return;
   }
 
-  // Lowercase and normalize the path for local storage and tracking
-  QString lowerPath = normalizeRelativePath(relativePath);
-  if (lowerPath.isEmpty())
-  {
-    return;
-  }
-
-  // Check if already downloading this path
-  if (m_pending_downloads.contains(lowerPath))
-  {
-    return;
-  }
-
-  // Check if this path previously failed (don't retry within this session)
-  if (m_failed_downloads.contains(lowerPath))
-  {
-    return;
-  }
-
-  // Local path uses lowercase without percent-encoding
-  QString localPath = cacheDir() + subdir + lowerPath;
-
-  // Remote URL uses percent-encoded lowercase path
-  QString remoteUrl = assetUrl + ao_app->urlEncodePath(lowerPath);
-
-  // Begin the download
-  startDownload(remoteUrl, localPath, lowerPath);
+  const QString remoteUrl = withTrailingSlash(ao_app->asset_url)
+      + ao_app->urlEncodePath(lowerPath);
+  startDownload(remoteUrl, localPath, lowerPath, m_generation);
 }
 
-void WebCache::startDownload(const QString &remoteUrl, const QString &localPath, const QString &relativePath)
+void WebCache::startDownload(const QString &remoteUrl, const QString &localPath,
+                             const QString &relativePath, quint64 generation)
 {
-  m_pending_downloads.insert(relativePath, true);
   QNetworkRequest request{QUrl(remoteUrl)};
-  request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+  request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
+                       QNetworkRequest::NoLessSafeRedirectPolicy);
+  request.setAttribute(localPathAttribute, localPath);
+  request.setAttribute(relativePathAttribute, relativePath);
+  request.setAttribute(generationAttribute, generation);
 
-  // Store the local path and relative path in the request for later retrieval
-  request.setAttribute(QNetworkRequest::User, localPath);
-  request.setAttribute(static_cast<QNetworkRequest::Attribute>(QNetworkRequest::User + 1), relativePath);
-
+  m_pending_downloads.insert(relativePath);
   qDebug() << "WebCache: Downloading" << remoteUrl;
   m_network_manager->get(request);
 }
 
 void WebCache::onDownloadFinished(QNetworkReply *reply)
 {
-  QString localPath = reply->request().attribute(QNetworkRequest::User).toString();
-  QString relativePath = reply->request().attribute(static_cast<QNetworkRequest::Attribute>(QNetworkRequest::User + 1)).toString();
+  const quint64 generation =
+      reply->request().attribute(generationAttribute).toULongLong();
+  if (generation != m_generation && generation != independentGeneration) {
+    reply->deleteLater();
+    return;
+  }
 
-  // Remove from pending
+  const QString localPath = reply->request().attribute(localPathAttribute).toString();
+  const QString relativePath =
+      reply->request().attribute(relativePathAttribute).toString();
   m_pending_downloads.remove(relativePath);
 
-  if (reply->error() != QNetworkReply::NoError)
-  {
-    qDebug() << "WebCache: Download failed for" << reply->url().toString(QUrl::EncodeSpaces) << "-" << reply->errorString();
-    // Record the failure before notifying listeners so a listener can
-    // immediately retry with the next advertised extension.
+  const auto fail = [this, reply, &relativePath] {
     m_failed_downloads.insert(relativePath);
     emit downloadFailed(relativePath);
     reply->deleteLater();
+  };
+
+  if (reply->error() != QNetworkReply::NoError) {
+    qDebug() << "WebCache: Download failed for" << reply->url()
+             << reply->errorString();
+    fail();
+    return;
+  }
+  if (reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() != 200) {
+    qDebug() << "WebCache: Download returned status"
+             << reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt()
+             << "for" << reply->url();
+    fail();
     return;
   }
 
-  // Check HTTP status code
-  int statusCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-  if (statusCode != 200)
-  {
-    qDebug() << "WebCache: Download returned status" << statusCode << "for" << reply->url().toString(QUrl::EncodeSpaces);
-    // Record the failure before notifying listeners so a listener can
-    // immediately retry with the next advertised extension.
-    m_failed_downloads.insert(relativePath);
-    emit downloadFailed(relativePath);
-    reply->deleteLater();
+  QDir directory = QFileInfo(localPath).absoluteDir();
+  if (!directory.exists() && !directory.mkpath(".")) {
+    qWarning() << "WebCache: Failed to create directory" << directory.absolutePath();
+    fail();
     return;
   }
 
-  // Create directory structure
-  QFileInfo fileInfo(localPath);
-  QDir dir = fileInfo.absoluteDir();
-  if (!dir.exists())
-  {
-    if (!dir.mkpath("."))
-    {
-      qWarning() << "WebCache: Failed to create directory" << dir.absolutePath();
-      // Record the failure before notifying listeners so a listener can
-      // immediately retry with the next advertised extension.
-      m_failed_downloads.insert(relativePath);
-      emit downloadFailed(relativePath);
-      reply->deleteLater();
-      return;
-    }
-  }
-
-  // Write the file
-  QFile file(localPath);
-  if (!file.open(QIODevice::WriteOnly))
-  {
+  QSaveFile file(localPath);
+  if (!file.open(QIODevice::WriteOnly)) {
     qWarning() << "WebCache: Failed to open file for writing:" << localPath;
-    // Record the failure before notifying listeners so a listener can
-    // immediately retry with the next advertised extension.
-    m_failed_downloads.insert(relativePath);
-    emit downloadFailed(relativePath);
-    reply->deleteLater();
+    fail();
     return;
   }
 
-  file.write(reply->readAll());
-  file.close();
+  const QByteArray data = reply->readAll();
+  if (file.write(data) != data.size() || !file.commit()) {
+    qWarning() << "WebCache: Failed to write file:" << localPath;
+    fail();
+    return;
+  }
 
-  qDebug() << "WebCache: Successfully cached" << localPath;
-
-  // Notify listeners that a file has been downloaded
   emit fileDownloaded(relativePath);
-
   reply->deleteLater();
 }
 
-void WebCache::clearCache()
+QString WebCache::getCachedPath(const QString &relativePath,
+                                const QStringList &suffixes) const
 {
-  QDir dir(cacheDir());
-  if (dir.exists())
-  {
-    if (!dir.removeRecursively())
-    {
-      qWarning() << "WebCache: Failed to clear cache directory";
+  if (!remoteAssetsActive()) {
+    return {};
+  }
+
+  const QString basePath = normalizeRelativePath(relativePath);
+  const QString subdir = cacheSubdir();
+  if (basePath.isEmpty() || subdir.isEmpty()) {
+    return {};
+  }
+
+  const QStringList effectiveSuffixes = suffixes.isEmpty() ? QStringList{""} : suffixes;
+  for (const QString &suffix : effectiveSuffixes) {
+    const QString lowerPath = normalizeRelativePath(basePath + suffix);
+    if (lowerPath.isEmpty()) {
+      continue;
     }
-    else
-    {
-      qDebug() << "WebCache: Cache cleared";
+
+    const QString localPath = cacheDir() + subdir + lowerPath;
+    if (file_exists(localPath) && !isExpired(localPath)) {
+      return localPath;
     }
   }
-  // Allow previously failed paths to be attempted again.
+  return {};
+}
+
+bool WebCache::isExpired(const QString &localPath) const
+{
+  const QFileInfo fileInfo(localPath);
+  if (!fileInfo.exists()) {
+    return true;
+  }
+
+  const int expiryHours = Options::getInstance().webcacheExpiryHours();
+  if (expiryHours <= 0) {
+    return false;
+  }
+  return QDateTime::currentDateTime()
+      > fileInfo.lastModified().addSecs(expiryHours * 3600);
+}
+
+
+void WebCache::clearCache()
+{
+  QDir directory(cacheDir());
+  if (directory.exists() && !directory.removeRecursively()) {
+    qWarning() << "WebCache: Failed to clear cache directory";
+  }
   m_failed_downloads.clear();
 }
 
 qint64 WebCache::getCacheSize() const
 {
-  QDir dir(cacheDir());
-  if (!dir.exists())
-  {
-    return 0;
-  }
-  return calculateDirSize(dir);
-}
-
-qint64 WebCache::calculateDirSize(const QDir &dir) const
-{
   qint64 size = 0;
-
-  QFileInfoList fileList = dir.entryInfoList(QDir::Files | QDir::NoDotAndDotDot);
-  for (const QFileInfo &fileInfo : fileList)
-  {
-    size += fileInfo.size();
+  QDirIterator iterator(cacheDir(), QDir::Files | QDir::NoDotAndDotDot,
+                        QDirIterator::Subdirectories);
+  while (iterator.hasNext()) {
+    size += iterator.nextFileInfo().size();
   }
-
-  QFileInfoList dirList = dir.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot);
-  for (const QFileInfo &dirInfo : dirList)
-  {
-    size += calculateDirSize(QDir(dirInfo.absoluteFilePath()));
-  }
-
   return size;
 }

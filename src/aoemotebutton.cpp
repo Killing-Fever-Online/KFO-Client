@@ -19,6 +19,13 @@ AOEmoteButton::AOEmoteButton(QWidget *p_parent, AOApplication *p_ao_app,
 
   connect(this, &AOEmoteButton::clicked, this, &AOEmoteButton::on_clicked);
   connect(ao_app->webcache(), &WebCache::fileDownloaded, this, &AOEmoteButton::set_webpath);
+  connect(ao_app->webcache(), &WebCache::downloadFailed, this,
+          [this](const QString &relativePath) {
+            if (relativePath == download_path) {
+              download_path.clear();
+              set_char_image(m_char, m_emote, m_on);
+            }
+          });
 }
 
 void AOEmoteButton::set_selected_image(QString p_image)
@@ -53,6 +60,9 @@ void AOEmoteButton::set_image(QString p_image, QString p_emote_comment)
 
 void AOEmoteButton::set_char_image(QString p_char, int p_emote, bool on)
 {
+  m_char = p_char;
+  m_emote = p_emote;
+  m_on = on;
   QString emotion_number = QString::number(p_emote + 1);
   QStringList suffixes { "_off", "_on" };
   QStringList suffixedPaths;
@@ -70,19 +80,15 @@ void AOEmoteButton::set_char_image(QString p_char, int p_emote, bool on)
   else {
     ui_selected->hide();
   }
-  // WebCache DL the emote button (for simplicity's sake it only DLs the _off button
-  if (Options::getInstance().webcacheEnabled() && !file_exists(image)) {
-    QString image_path = ao_app->get_character_path(p_char, "emotions/button" + emotion_number + suffixes[0]).toQString();
-    const QStringList extensions = ao_app->assetExtensions("emotions_extensions", {".png", ".webp"});
-    if (!extensions.isEmpty()) {
-      QString lowerPath = ao_app->webcache()->resolve(image_path, extensions);
-      qDebug() << "WebCache: resolving emote button of " << image_path;
-      if (!lowerPath.isEmpty()) {
-        qDebug() << "WebCache: starting download of emote button" << lowerPath;
-        download_path = lowerPath;
-        ao_app->webcache()->download(lowerPath);
-        return;
-      }
+  if (!file_exists(image)) {
+    const QString image_path = ao_app->get_character_path(
+        p_char, "emotions/button" + emotion_number + suffixes[0]).toQString();
+    const QString lowerPath =
+        ao_app->webcache()->requestAsset(AssetClass::Emotions, image_path);
+    if (!lowerPath.isEmpty()) {
+      download_path = lowerPath;
+      set_image(image, emote_comment);
+      return;
     }
   }
   set_image(image, emote_comment);
@@ -94,10 +100,9 @@ void AOEmoteButton::set_webpath(const QString &relativePath)
   {
     return;
   }
-  QString real_path = ao_app->get_real_path(VPath(relativePath));
-  qDebug() << "Success, setting emote to path " << real_path << " with comment " << emote_comment;
+  download_path.clear();
+  const QString real_path = ao_app->get_real_path(VPath(relativePath));
   this->set_image(real_path, emote_comment);
 }
 
 void AOEmoteButton::on_clicked() { emit emote_clicked(m_id); }
-

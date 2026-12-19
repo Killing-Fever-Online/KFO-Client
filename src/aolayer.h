@@ -12,9 +12,9 @@
 #include <QWaitCondition>
 #include <QGraphicsEffect>
 #include <QPropertyAnimation>
+#include <QSet>
 
 class AOApplication;
-class NetworkManager;
 class VPath;
 
 // "Brief" explanation of what the hell this is:
@@ -62,7 +62,7 @@ public:
   bool masked = true; // Set a mask to the dimensions of the widget?
 
   // Set the movie's image to provided paths, preparing for playback.
-  void start_playback(QString p_image);
+  virtual void start_playback(QString p_image);
 
   void set_play_once(bool p_play_once);
   void set_cull_image(bool p_cull_image);
@@ -104,7 +104,6 @@ public:
 
 protected:
   AOApplication *ao_app;
-  NetworkManager *net_manager;
   QVector<QPixmap> movie_frames;
   QVector<int> movie_delays;
 
@@ -158,6 +157,7 @@ private:
   void load_next_frame();
   std::atomic_bool exit_loop { false }; //awful solution but i'm not fucking using QThread
   QFuture<void> frame_loader;
+  QString m_pending_url;
   QMutex mutex;
   QWaitCondition frameAdded;
 
@@ -168,7 +168,8 @@ protected slots:
   virtual void preanim_done();
   void shfx_timer_done();
   virtual void movie_ticker();
-  void onImageLoaded(const QImage& image);
+  void on_url_downloaded(const QString &relativePath);
+  void on_url_failed(const QString &relativePath);
 
   virtual void fadeout_finished();
   virtual void fadein_finished();
@@ -210,10 +211,12 @@ public:
   QString prefix = ""; // prefix, left blank if it's a preanim
 
   // returns true if download is needed or not
-  bool download_image(QString p_filename, QString p_charname, bool p_is_preanim);
+  bool download_image(QString p_filename, QString p_charname, bool p_is_preanim,
+                      bool p_reload_on_finish = true);
 
   void load_image(QString p_filename, QString p_charname, int p_duration, bool p_is_preanim);
   void play(); // overloaded so we can play effects
+  void start_playback(QString p_image) override;
 
   // networked frame fx string
   QStringList network_strings;
@@ -232,9 +235,11 @@ private:
   // used for effect loading
   QString m_char = "";
   QString m_emote = "";
-
-  // overloaded for effects reasons
-  void start_playback(QString p_image);
+  QString m_request_filename;
+  QString m_request_char;
+  bool m_request_preanim = false;
+  bool m_reload_on_finish = true;
+  QSet<QString> m_pending_paths;
 
   // Initialize the frame-specific effects from the char.ini
   void load_effects();
@@ -250,6 +255,8 @@ private:
 private slots:
   void preanim_done() override; // overridden so we don't accidentally cull characters
   void movie_ticker() override; // overridden so we can play effects
+  void on_webcache_file_downloaded(const QString &relativePath);
+  void on_webcache_download_failed(const QString &relativePath);
 
 signals:
   void shake();

@@ -2697,7 +2697,7 @@ void Courtroom::chatmessage_dequeue()
 
 bool Courtroom::prefetch_pending_chatmessage_assets()
 {
-  if (pending_chatmessage.isEmpty() || !Options::getInstance().webcacheEnabled())
+  if (pending_chatmessage.isEmpty() || !ao_app->webcache()->remoteAssetsActive())
   {
     return false;
   }
@@ -2737,15 +2737,15 @@ bool Courtroom::prefetch_pending_chatmessage_assets()
   dl_count += !ao_app->download_blips(pending_chatmessage[CHAR_NAME]).isEmpty();
 
   // download the main player
-  dl_count += ui_vp_player_char->download_image(pending_chatmessage[PRE_EMOTE], pending_chatmessage[CHAR_NAME], true);
-  dl_count += ui_vp_player_char->download_image("(b)" + pending_chatmessage[EMOTE], pending_chatmessage[CHAR_NAME], false);
-  dl_count += ui_vp_player_char->download_image("(a)" + pending_chatmessage[EMOTE], pending_chatmessage[CHAR_NAME], false);
+  dl_count += ui_vp_player_char->download_image(pending_chatmessage[PRE_EMOTE], pending_chatmessage[CHAR_NAME], true, false);
+  dl_count += ui_vp_player_char->download_image("(b)" + pending_chatmessage[EMOTE], pending_chatmessage[CHAR_NAME], false, false);
+  dl_count += ui_vp_player_char->download_image("(a)" + pending_chatmessage[EMOTE], pending_chatmessage[CHAR_NAME], false, false);
 
   // pairing madness
   if (!pending_chatmessage[OTHER_CHARID].isEmpty())
-      dl_count += ui_vp_sideplayer_char->download_image("(b)" + pending_chatmessage[OTHER_EMOTE], pending_chatmessage[OTHER_NAME], false);
+      dl_count += ui_vp_sideplayer_char->download_image("(b)" + pending_chatmessage[OTHER_EMOTE], pending_chatmessage[OTHER_NAME], false, false);
   if (!pending_chatmessage[THIRD_CHARID].isEmpty())
-      dl_count += ui_vp_thirdplayer_char->download_image("(a)" + pending_chatmessage[THIRD_EMOTE], pending_chatmessage[THIRD_NAME], false);
+      dl_count += ui_vp_thirdplayer_char->download_image("(a)" + pending_chatmessage[THIRD_EMOTE], pending_chatmessage[THIRD_NAME], false, false);
 
   if (dl_count > 0)
   {
@@ -4399,8 +4399,7 @@ void Courtroom::start_chat_ticking()
   if (last_misc != current_misc || char_color_rgb_list.size() < max_colors)
     gen_char_rgb_list(current_misc);
 
-  QString f_blips = ao_app->get_blips(m_chatmessage[CHAR_NAME]);
-  blip_player->set_blips(f_blips);
+  blip_player->set_blips(m_chatmessage[CHAR_NAME]);
 
   // means text is currently ticking
   text_state = 1;
@@ -4814,41 +4813,31 @@ void Courtroom::play_song(QString f_song, int n_char, QString showname_override,
   bool is_stop = (f_song == "~stop.mp3");
 
   QString music_name = f_song;
+  const QString playback_path = f_song.startsWith("http")
+      ? f_song
+      : ao_app->get_sfx_suffix(ao_app->get_music_path(music_name));
 
-  if (!is_stop && !f_song.startsWith("http") &&
-      !file_exists(ao_app->get_sfx_suffix(ao_app->get_music_path(music_name))))
+  if (!is_stop && !f_song.startsWith("http") && playback_path.isEmpty())
   {
-    if (Options::getInstance().webcacheEnabled())
+    const QString lowerPath = ao_app->webcache()->requestAsset(
+        AssetClass::Music, ao_app->get_music_path(music_name).toQString());
+    if (!lowerPath.isEmpty())
     {
-      // unless the server explicitly feeds us music extensions, default assumption is
-      // the song already has it.
-      const QStringList extensions = ao_app->assetExtensions(
-          "music_extensions", {});
-      const QString lowerPath = ao_app->webcache()->resolveOrDownload(
-                ao_app->get_music_path(music_name).toQString(), extensions);
-      if (!lowerPath.isEmpty())
+      PendingSong pending;
+      pending.song = f_song;
+      pending.char_id = n_char;
+      pending.showname_override = showname_override;
+      pending.looping = looping;
+      pending.channel = channel;
+      pending.effect_flags = effect_flags;
+      m_pending_songs.insert(lowerPath, pending);
+
+      if (channel == 0)
       {
-        PendingSong pending;
-        pending.song = f_song;
-        pending.char_id = n_char;
-        pending.showname_override = showname_override;
-        pending.looping = looping;
-        pending.channel = channel;
-        pending.effect_flags = effect_flags;
-        m_pending_songs.insert(lowerPath, pending);
-
-        if (channel == 0)
-        {
-          ui_music_display->show();
-          ui_music_name->setText(tr("[LOADING] %1").arg(f_song_clear));
-        }
-        return;
+        ui_music_display->show();
+        ui_music_name->setText(tr("[LOADING] %1").arg(f_song_clear));
       }
-    }
-
-    if (!ao_app->asset_url.isEmpty())
-    {
-      f_song = (ao_app->asset_url + "sounds/music/" + f_song).toLower();
+      return;
     }
   }
 
@@ -4881,14 +4870,11 @@ void Courtroom::play_song(QString f_song, int n_char, QString showname_override,
     ui_music_name->setText(tr("[LOADING] %1").arg(f_song_clear));
   }
 
-  // Local playback uses the extension-less name so cached files with any
-  // supported extension are found. Remote streams need the full URL.
-  const QString playback_song = f_song.startsWith("http") ? f_song : music_name;
 #if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
-  music_player->music_watcher.setFuture(QtConcurrent::run(music_player, &AOMusicPlayer::play, playback_song, channel,
+  music_player->music_watcher.setFuture(QtConcurrent::run(music_player, &AOMusicPlayer::play, f_song, playback_path, channel,
                                                           looping, effect_flags));
 #else
-  music_player->music_watcher.setFuture(QtConcurrent::run(&AOMusicPlayer::play, music_player, playback_song, channel,
+  music_player->music_watcher.setFuture(QtConcurrent::run(&AOMusicPlayer::play, music_player, f_song, playback_path, channel,
                                                           looping, effect_flags));
 #endif
 }
@@ -7162,8 +7148,10 @@ void Courtroom::on_webcache_file_downloaded(const QString &relativePath)
     }
   }
 
-  if (ui_char_select_background->isVisible() && relativePath.endsWith("/char.ini") && ao_app->net_manager->streamed_charname == char_name)
+  if (ui_char_select_background->isVisible() && relativePath.endsWith("/char.ini")
+      && m_pending_char_name == char_name)
   {
+    m_pending_char_name.clear();
     set_charname(char_name);
   }
 
@@ -7204,6 +7192,11 @@ void Courtroom::on_webcache_file_downloaded(const QString &relativePath)
 
 void Courtroom::on_webcache_download_failed(const QString &relativePath)
 {
+  if (relativePath.endsWith("/char.ini"))
+  {
+    m_pending_char_name.clear();
+  }
+
   auto song_it = m_pending_songs.find(relativePath);
   if (song_it != m_pending_songs.end())
   {
@@ -7233,20 +7226,15 @@ void Courtroom::on_webcache_download_failed(const QString &relativePath)
 
 bool Courtroom::download_char_ini(QString char_name)
 {
-    if (!Options::getInstance().webcacheEnabled() || ao_app->asset_url.isEmpty())
-    {
-      return false;
-    }
-    VPath char_ini_vpath = ao_app->get_character_path(char_name, "char.ini");
-    QString char_ini_path = ao_app->get_real_path(char_ini_vpath);
+  if (!ao_app->webcache()->remoteAssetsActive())
+  {
+    return false;
+  }
 
-    QString lowerPath = ao_app->webcache()->resolve(char_ini_vpath.toQString());
-    qDebug() << "WebCache: resolving char ini of " << char_ini_vpath.toQString();
-    if (lowerPath.isEmpty())
-    {
-        return false;
-    }
-    qDebug() << "WebCache: starting download of char ini " << lowerPath;
-    ao_app->webcache()->download(lowerPath);
-    return true;
+  const VPath char_ini_vpath = ao_app->get_character_path(char_name, "char.ini");
+  if (!ao_app->get_real_path(char_ini_vpath).isEmpty())
+  {
+    return false;
+  }
+  return !ao_app->webcache()->requestExact(char_ini_vpath.toQString()).isEmpty();
 }

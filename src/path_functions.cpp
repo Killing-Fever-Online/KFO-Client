@@ -40,10 +40,6 @@ VPath AOApplication::get_theme_path(QString p_file, QString p_theme)
 
 VPath AOApplication::get_character_path(QString p_char, QString p_file)
 {
-  // if (!asset_url.isEmpty()) {
-  //  VPath path = VPath(asset_url + "characters/" + p_char + "/" + p_file);
-  //  qDebug() << path.toQString();
-  // }
   return VPath("characters/" + p_char + "/" + p_file);
 }
 
@@ -71,7 +67,6 @@ QVector<VPath> AOApplication::get_emote_paths(QString p_filename, QString p_char
         p_charname,
         p_filename), // Just use the non-prefixed image, animated or not
     VPath(p_filename), // The path by itself after the above fail
-    Options::getInstance().assetStreaming() ? VPath(asset_url + "characters/" + p_charname + "/" + p_filename) : VPath(), // Streamed assets path
     get_theme_path("placeholder"), // Theme placeholder path
     get_theme_path(
         "placeholder", default_theme)};
@@ -403,26 +398,31 @@ QString AOApplication::get_sfx(QString p_sfx, QString p_misc, QString p_characte
 
 QString AOApplication::download_sfx(QString p_sfx, QString p_misc, QString p_character)
 {
-  if (!Options::getInstance().webcacheEnabled() || asset_url.isEmpty())
+  return download_audio_asset(get_sfx_paths(p_sfx, p_misc, p_character),
+                              AssetClass::Sfx);
+}
+
+QString AOApplication::download_audio_asset(const QVector<VPath> &pathlist,
+                                            AssetClass assetClass)
+{
+  if (!webcache()->remoteAssetsActive())
   {
     return QString();
   }
 
-  const QStringList extensions = assetExtensions(
-      "sfx_extensions", {".opus", ".ogg", ".mp3", ".wav"});
-  if (extensions.isEmpty())
-  {
-    // The manifest is authoritative and didn't advertise SFX extensions.
-    return QString();
-  }
-
-  const QVector<VPath> pathlist = get_sfx_paths(p_sfx, p_misc, p_character);
   for (const VPath &path : pathlist)
   {
-    QString lowerPath = webcache()->resolve(path.toQString(), extensions);
+    if (!get_sfx_suffix(path).isEmpty())
+    {
+      return QString();
+    }
+  }
+  for (const VPath &path : pathlist)
+  {
+    const QString lowerPath =
+        webcache()->requestAsset(assetClass, path.toQString());
     if (!lowerPath.isEmpty())
     {
-      webcache()->download(lowerPath);
       return lowerPath;
     }
   }
@@ -513,13 +513,11 @@ QString AOApplication::get_real_path(const VPath &vpath,
     }
   }
 
-  // Check webcache if local file not found
-  if (Options::getInstance().webcacheEnabled() && !asset_url.isEmpty())
+  if (m_webcache->remoteAssetsActive())
   {
     QString cached = m_webcache->getCachedPath(vpath.toQString(), suffixes);
     if (!cached.isEmpty())
     {
-      asset_lookup_cache.insert(qHash(vpath), cached);
       return cached;
     }
   }

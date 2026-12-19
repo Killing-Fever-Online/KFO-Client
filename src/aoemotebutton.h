@@ -32,6 +32,9 @@ private:
   int m_id = 0;
 
   QString download_path;
+  QString m_char;
+  int m_emote = 0;
+  bool m_on = false;
   void set_webpath(const QString &relativePath);
 signals:
   void emote_clicked(int p_id);

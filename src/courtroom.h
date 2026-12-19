@@ -765,6 +765,7 @@ private:
     int effect_flags = 0;
   };
   QMap<QString, PendingSong> m_pending_songs;
+  QString m_pending_char_name;
 
   AOSfxPlayer *sfx_player;
   AOSfxPlayer *objection_player;

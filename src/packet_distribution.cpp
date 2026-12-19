@@ -807,7 +807,8 @@ void AOApplication::server_packet_received(AOPacket *p_packet)
       goto end;
     }
     QUrl t_asset_url = QUrl::fromPercentEncoding(f_contents.at(0).toUtf8());
-    if (t_asset_url.isValid())
+    if (t_asset_url.isValid() && !t_asset_url.host().isEmpty()
+        && (t_asset_url.scheme() == "http" || t_asset_url.scheme() == "https"))
     {
       const QString new_asset_url = t_asset_url.toString();
       if (asset_url != new_asset_url)

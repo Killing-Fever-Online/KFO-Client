@@ -84,25 +84,6 @@ WebCache *AOApplication::webcache() const
   return m_webcache;
 }
 
-QStringList AOApplication::assetExtensions(const QString &category,
-                                           const QStringList &fallbacks) const
-{
-  if (m_webcache == nullptr)
-  {
-    return fallbacks;
-  }
-  // Never probe with guesses while the manifest is still being fetched.
-  if (m_webcache->hasPendingExtensionsFetch())
-  {
-    return QStringList();
-  }
-  if (!m_webcache->hasServerExtensions())
-  {
-    return fallbacks;
-  }
-  return m_webcache->extensions(category);
-}
-
 void AOApplication::processPausedServerPackets()
 {
   if (!m_waiting_for_extensions)

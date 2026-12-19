@@ -21,7 +21,7 @@ public:
   QFutureWatcher<QString> music_watcher;
 
 public slots:
-  QString play(QString p_song, int channel = 0, bool loop = false,
+  QString play(QString p_song, QString p_path, int channel = 0, bool loop = false,
             int effect_flags = 0);
   void stop(int channel = 0);
 

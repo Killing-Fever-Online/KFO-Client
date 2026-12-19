@@ -17,7 +17,7 @@ AOMusicPlayer::~AOMusicPlayer()
   }
 }
 
-QString AOMusicPlayer::play(QString p_song, int channel, bool loop,
+QString AOMusicPlayer::play(QString p_song, QString p_path, int channel, bool loop,
                          int effect_flags)
 {
   channel = channel % m_channelmax;
@@ -30,7 +30,7 @@ QString AOMusicPlayer::play(QString p_song, int channel, bool loop,
     flags |= BASS_SAMPLE_LOOP;
     streaming_flags |= BASS_SAMPLE_LOOP;
   }
-  QString f_path = p_song;
+  QString f_path = p_path;
   DWORD newstream;
   if (f_path.startsWith("http")) {
 
@@ -41,10 +41,13 @@ QString AOMusicPlayer::play(QString p_song, int channel, bool loop,
     newstream = BASS_StreamCreateURL(f_path.toStdString().c_str(), 0, streaming_flags, nullptr, 0);
   }
   else {
-    VPath vpath = ao_app->get_music_path(p_song);
-    // get_sfx_suffix also probes the webcache for every supported audio
-    // extension, so a cached file with a different extension is found.
-    f_path = ao_app->get_sfx_suffix(vpath);
+    if (f_path.isEmpty()) {
+      BASS_ChannelStop(m_stream_list[channel]);
+      m_stream_list[channel] = 0;
+      if (p_song == "~stop.mp3")
+        return "";
+      return QObject::tr("[MISSING] %1").arg(p_song);
+    }
 
     if (f_path.endsWith(".mo3") || f_path.endsWith(".xm") || f_path.endsWith(".mod") || f_path.endsWith(".s3m") || f_path.endsWith(".it") || f_path.endsWith(".mtm") || f_path.endsWith(".umx") )
       newstream = BASS_MusicLoad(FALSE,f_path.utf16(), 0, 0, flags, 1);

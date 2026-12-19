@@ -2,6 +2,7 @@
 #define AOAPPLICATION_H
 
 #include "widgets/aooptionsdialog.h"
+#include "assetformats.h"
 #include "aopacket.h"
 #include "datatypes.h"
 #include "demoserver.h"
@@ -72,13 +73,6 @@ public:
   AttorneyOnline::Discord *discord;
 
   WebCache *webcache() const;
-  // Returns the server-advertised extensions for a category when available.
-  // If extensions.json could not be loaded, or no manifest was provided, the
-  // built-in fallbacks are returned for remote probing. An empty result while
-  // a manifest is loaded means the category is not advertised and remote
-  // probing should be skipped.
-  QStringList assetExtensions(const QString &category,
-                              const QStringList &fallbacks = {}) const;
 
   MountManager *mounts() const { return m_mounts; }
 
@@ -430,6 +424,8 @@ private:
   const int HOTFIX = 0;
 
   WebCache *m_webcache = nullptr;
+  QString download_audio_asset(const QVector<VPath> &pathlist,
+                               AssetClass assetClass);
 
   // While extensions.json is being fetched, server packets are held back so no
   // asset is resolved with built-in fallbacks before the manifest is known.

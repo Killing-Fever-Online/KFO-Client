@@ -3,7 +3,6 @@
 #include "aoapplication.h"
 #include "file_functions.h"
 #include "misc_functions.h"
-#include "networkmanager.h"
 #include "options.h"
 #include "webcache.h"
 
@@ -11,28 +10,13 @@
 
 static QThreadPool *thread_pool;
 
-static QStringList webcache_image_extensions(AOApplication *ao_app, const QString &category)
-{
-  QStringList extensions = ao_app->assetExtensions(
-      category, {".webp", ".apng", ".gif", ".png"});
-
-  // .webp.static is a marker for an unprefixed .webp file, not a literal
-  // extension, so translate it before probing.
-  for (QString &extension : extensions)
-  {
-    if (extension == ".webp.static")
-    {
-      extension = ".webp";
-    }
-  }
-  extensions.removeDuplicates();
-  return extensions;
-}
-
 AOLayer::AOLayer(QWidget *p_parent, AOApplication *p_ao_app) : QLabel(p_parent)
 {
   ao_app = p_ao_app;
-  net_manager = ao_app->net_manager;
+  connect(ao_app->webcache(), &WebCache::fileDownloaded,
+          this, &AOLayer::on_url_downloaded);
+  connect(ao_app->webcache(), &WebCache::downloadFailed,
+          this, &AOLayer::on_url_failed);
 
   // used for culling images when their max_duration is exceeded
   shfx_timer = new QTimer(this);
@@ -64,6 +48,10 @@ BackgroundLayer::BackgroundLayer(QWidget *p_parent, AOApplication *p_ao_app)
 CharLayer::CharLayer(QWidget *p_parent, AOApplication *p_ao_app)
     : AOLayer(p_parent, p_ao_app)
 {
+  connect(ao_app->webcache(), &WebCache::fileDownloaded,
+          this, &CharLayer::on_webcache_file_downloaded);
+  connect(ao_app->webcache(), &WebCache::downloadFailed,
+          this, &CharLayer::on_webcache_download_failed);
 }
 EffectLayer::EffectLayer(QWidget *p_parent, AOApplication *p_ao_app)
     : AOLayer(p_parent, p_ao_app)
@@ -181,13 +169,7 @@ bool BackgroundLayer::ensure_positions_ini(const QString &p_position, bool p_des
     return false;
   }
 
-  // Another layer may already be fetching it.
-  if (ao_app->webcache()->isPending(ini_path.toQString()))
-  {
-    return true;
-  }
-
-  const QString lowerPath = ao_app->webcache()->resolve(ini_path.toQString());
+  const QString lowerPath = ao_app->webcache()->requestExact(ini_path.toQString());
   if (lowerPath.isEmpty())
   {
     return false;
@@ -196,14 +178,12 @@ bool BackgroundLayer::ensure_positions_ini(const QString &p_position, bool p_des
   m_pending_position = p_position;
   m_pending_desk = p_desk;
   m_pending_path = lowerPath;
-  qDebug() << "WebCache: starting download of" << lowerPath;
-  ao_app->webcache()->download(lowerPath);
   return true;
 }
 
 bool BackgroundLayer::download_image(QString p_position, bool p_desk)
 {
-  if (!Options::getInstance().webcacheEnabled() || ao_app->asset_url.isEmpty())
+  if (!ao_app->webcache()->remoteAssetsActive())
   {
     return false;
   }
@@ -227,25 +207,9 @@ bool BackgroundLayer::download_image(QString p_position, bool p_desk)
     return false;
   }
 
-  QStringList extensions;
-  if (QFileInfo(relative_path).suffix().isEmpty())
-  {
-    // Legacy fallback for backgrounds without positions.ini.
-    extensions = ao_app->assetExtensions(
-        "background_extensions", {".webp", ".apng", ".gif", ".png"});
-  }
-  else
-  {
-    // positions.ini gave us the exact filename: no extension guessing.
-    extensions = {""};
-  }
-
-  if (extensions.isEmpty())
-  {
-    return false;
-  }
-
-  const QString lowerPath = ao_app->webcache()->resolve(relative_path, extensions);
+  const QString lowerPath = QFileInfo(relative_path).suffix().isEmpty()
+      ? ao_app->webcache()->requestAsset(AssetClass::Background, relative_path)
+      : ao_app->webcache()->requestExact(relative_path);
   if (lowerPath.isEmpty())
   {
     return false;
@@ -254,8 +218,6 @@ bool BackgroundLayer::download_image(QString p_position, bool p_desk)
   m_pending_position = p_position;
   m_pending_desk = p_desk;
   m_pending_path = lowerPath;
-  qDebug() << "WebCache: starting download of background" << lowerPath;
-  ao_app->webcache()->download(lowerPath);
   return true;
 }
 
@@ -324,12 +286,11 @@ void BackgroundLayer::on_webcache_download_failed(const QString &relativePath)
   const QString position = m_pending_position;
   const bool desk = m_pending_desk;
   m_pending_path.clear();
-  // Re-resolve: this either falls back to the legacy path when positions.ini
-  // failed, or lets WebCache try the next candidate.
   load_image(position, desk);
 }
 
-bool CharLayer::download_image(QString p_filename, QString p_charname, bool p_is_preanim)
+bool CharLayer::download_image(QString p_filename, QString p_charname, bool p_is_preanim,
+                               bool p_reload_on_finish)
 {
   QString test_path = p_filename;
   // replace prefixes
@@ -340,44 +301,33 @@ bool CharLayer::download_image(QString p_filename, QString p_charname, bool p_is
     test_path = "";
   if (test_path.isEmpty())
     return false;
+  if (m_request_filename != p_filename || m_request_char != p_charname
+      || m_request_preanim != p_is_preanim)
+  {
+    m_pending_paths.clear();
+  }
+  m_request_filename = p_filename;
+  m_request_char = p_charname;
+  m_request_preanim = p_is_preanim;
+  m_reload_on_finish = p_reload_on_finish;
   QVector<VPath> pathlist = ao_app->get_emote_paths(p_filename, p_charname, p_is_preanim);
   QString resolved = ao_app->get_image_path(pathlist);
 
   int dl_count = 0;
-  // Trigger webcache download if actual character emote not found (fell back to placeholder or not found)
-  if ((resolved.isEmpty() || resolved.contains("/placeholder")) && Options::getInstance().webcacheEnabled())
+  if ((resolved.isEmpty() || resolved.contains("/placeholder"))
+      && ao_app->webcache()->remoteAssetsActive())
   {
-    QStringList image_suffixes = ao_app->assetExtensions(
-        "emote_extensions", {".webp", ".apng", ".gif", ".png"});
-    // .webp.static is a marker for an unprefixed .webp file, not a literal
-    // extension. WebCache skips it, so translate it here and let the pathlist
-    // below include the unprefixed candidate.
-    for (QString &suffix : image_suffixes)
+    for (int i = 0; i < 4 && i < pathlist.size(); ++i)
     {
-      if (suffix == ".webp.static")
+      const QString path = pathlist[i].toQString();
+      if (!path.isEmpty())
       {
-        suffix = ".webp";
-      }
-    }
-    image_suffixes.removeDuplicates();
-
-    // Try downloading the character-specific paths (first 4 entries, before
-    // placeholder fallbacks). An empty list means the server didn't advertise
-    // emote extensions, so don't guess.
-    if (!image_suffixes.isEmpty())
-    {
-      for (int i = 0; i < 4 && i < pathlist.size(); ++i)
-      {
-        QString path = pathlist[i].toQString();
-        if (!path.isEmpty())
+        const QString lowerPath =
+            ao_app->webcache()->requestAsset(AssetClass::Emote, path);
+        if (!lowerPath.isEmpty())
         {
-          QString lowerPath = ao_app->webcache()->resolve(path, image_suffixes);
-          if (!lowerPath.isEmpty())
-          {
-            qDebug() << "Resolving " << path << " for " << p_filename << " , " << p_charname << " , preanim: " << p_is_preanim;
-            dl_count += 1;
-            ao_app->webcache()->download(lowerPath);
-          }
+          m_pending_paths.insert(lowerPath);
+          ++dl_count;
         }
       }
     }
@@ -436,9 +386,40 @@ void CharLayer::load_image(QString p_filename, QString p_charname,
 #endif
   QVector<VPath> pathlist = ao_app->get_emote_paths(p_filename, p_charname, p_is_preanim);
   QString resolved = ao_app->get_image_path(pathlist);
+  if ((resolved.isEmpty() || resolved.contains("/placeholder"))
+      && download_image(p_filename, p_charname, p_is_preanim, true))
+  {
+    preanim_timer->stop();
+    ticker->stop();
+    return;
+  }
 
   start_playback(resolved);
   play();
+}
+
+void CharLayer::on_webcache_file_downloaded(const QString &relativePath)
+{
+  if (!m_pending_paths.remove(relativePath))
+  {
+    return;
+  }
+  if (m_reload_on_finish)
+  {
+    load_image(m_request_filename, m_request_char, duration, m_request_preanim);
+  }
+}
+
+void CharLayer::on_webcache_download_failed(const QString &relativePath)
+{
+  if (!m_pending_paths.remove(relativePath))
+  {
+    return;
+  }
+  if (m_reload_on_finish)
+  {
+    load_image(m_request_filename, m_request_char, duration, m_request_preanim);
+  }
 }
 
 bool SplashLayer::download_image(QString p_filename, QString p_charname,
@@ -448,40 +429,30 @@ bool SplashLayer::download_image(QString p_filename, QString p_charname,
       Options::getInstance().theme(), Options::getInstance().subTheme(),
       ao_app->default_theme, p_miscname, p_charname, "placeholder");
 
-  // Trigger a webcache download if the requested splash image is missing or
-  // only resolved to a placeholder.
-  if ((final_image.isEmpty() || final_image.contains("/placeholder")) &&
-      Options::getInstance().webcacheEnabled())
+  if ((final_image.isEmpty() || final_image.contains("/placeholder"))
+      && ao_app->webcache()->remoteAssetsActive())
   {
     m_pending_filename = p_filename;
     m_pending_charname = p_charname;
     m_pending_miscname = p_miscname;
     m_reload_on_finish = p_reload_on_finish;
 
-    QVector<VPath> pathlist = ao_app->get_asset_paths(p_filename,
+    const QVector<VPath> pathlist = ao_app->get_asset_paths(p_filename,
         Options::getInstance().theme(), Options::getInstance().subTheme(),
         ao_app->default_theme, p_miscname, p_charname, "placeholder");
-    const QStringList extensions = webcache_image_extensions(ao_app, "emote_extensions");
-
-    // An empty list means the server manifest didn't advertise emote
-    // extensions, so don't guess and spam the server.
-    if (!extensions.isEmpty())
+    for (const VPath &path : pathlist)
     {
-      for (const VPath &path : pathlist)
+      if (path.toQString().contains("placeholder"))
       {
-        if (path.toQString().contains("placeholder"))
-        {
-          continue;
-        }
+        continue;
+      }
 
-        QString lowerPath = ao_app->webcache()->resolve(path.toQString(), extensions);
-        if (!lowerPath.isEmpty())
-        {
-          qDebug() << "WebCache: starting download of splash image" << lowerPath;
-          m_pending_path = lowerPath;
-          ao_app->webcache()->download(lowerPath);
-          return true;
-        }
+      const QString lowerPath =
+          ao_app->webcache()->requestAsset(AssetClass::Emote, path.toQString());
+      if (!lowerPath.isEmpty())
+      {
+        m_pending_path = lowerPath;
+        return true;
       }
     }
   }
@@ -525,8 +496,6 @@ void SplashLayer::on_webcache_download_failed(const QString &relativePath)
     return;
   }
   m_pending_path.clear();
-  // Try the next candidate/extension even when prefetching, but only show the
-  // image if this layer is the one that requested it.
   const bool retrying = download_image(m_pending_filename, m_pending_charname,
                                        m_pending_miscname, m_reload_on_finish);
   if (!retrying && m_reload_on_finish)
@@ -567,35 +536,27 @@ void StickerLayer::load_image(QString p_charname)
   transform_mode = ao_app->get_misc_scaling(p_miscname);
   QString final_image = ao_app->get_image("sticker/" + p_charname, Options::getInstance().theme(), Options::getInstance().subTheme(), ao_app->default_theme, p_miscname);
 
-  if ((final_image.isEmpty() || final_image.contains("/placeholder")) &&
-      Options::getInstance().webcacheEnabled())
+  if ((final_image.isEmpty() || final_image.contains("/placeholder"))
+      && ao_app->webcache()->remoteAssetsActive())
   {
     m_pending_charname = p_charname;
 
-    QVector<VPath> pathlist = ao_app->get_asset_paths("sticker/" + p_charname,
+    const QVector<VPath> pathlist = ao_app->get_asset_paths("sticker/" + p_charname,
         Options::getInstance().theme(), Options::getInstance().subTheme(),
         ao_app->default_theme, p_miscname, "", "placeholder");
-    const QStringList extensions = webcache_image_extensions(ao_app, "emote_extensions");
-
-    // An empty list means the server manifest didn't advertise emote
-    // extensions, so don't guess and spam the server.
-    if (!extensions.isEmpty())
+    for (const VPath &path : pathlist)
     {
-      for (const VPath &path : pathlist)
+      if (path.toQString().contains("placeholder"))
       {
-        if (path.toQString().contains("placeholder"))
-        {
-          continue;
-        }
+        continue;
+      }
 
-        QString lowerPath = ao_app->webcache()->resolve(path.toQString(), extensions);
-        if (!lowerPath.isEmpty())
-        {
-          qDebug() << "WebCache: starting download of sticker image" << lowerPath;
-          m_pending_path = lowerPath;
-          ao_app->webcache()->download(lowerPath);
-          return;
-        }
+      const QString lowerPath =
+          ao_app->webcache()->requestAsset(AssetClass::Emote, path.toQString());
+      if (!lowerPath.isEmpty())
+      {
+        m_pending_path = lowerPath;
+        return;
       }
     }
   }
@@ -637,18 +598,30 @@ void CharLayer::start_playback(QString p_image)
 
 void AOLayer::start_playback(QString p_image)
 {
-  if (p_image == "") {// image wasn't found by the path resolution function
+  m_pending_url.clear();
+  if (p_image == "") {
     this->kill();
     return;
   }
-  
+
   if (p_image.startsWith("http") && Options::getInstance().assetStreaming()) {
-    disconnect(net_manager, &NetworkManager::imageLoaded, this, &AOLayer::onImageLoaded);
-    // qDebug() << "Loading... " << p_image;
-    ao_app->net_manager->start_image_streaming(p_image, ".png");
-    // qDebug() << "Started image streaming: " << p_image;
-    connect(net_manager, &NetworkManager::imageLoaded, this, &AOLayer::onImageLoaded);
-    p_image = ao_app->get_real_path(ao_app->get_misc_path("default", "loading"));
+    const QString cachedPath = ao_app->webcache()->cachedUrlPath(p_image);
+    if (!cachedPath.isEmpty()) {
+      p_image = cachedPath;
+    }
+    else {
+      const QString pendingUrl = ao_app->webcache()->requestUrl(p_image);
+      if (pendingUrl.isEmpty()) {
+        this->kill();
+        return;
+      }
+      m_pending_url = pendingUrl;
+      p_image = ao_app->get_real_path(ao_app->get_misc_path("default", "loading"));
+      if (p_image.isEmpty()) {
+        this->kill();
+        return;
+      }
+    }
   }
 
   if (frame_loader.isRunning())
@@ -1014,22 +987,29 @@ void AOLayer::invert() {
   this->setPixmap(QPixmap::fromImage(*image));
 }
 
-void AOLayer::onImageLoaded(const QImage& image) {
-  disconnect(net_manager, &NetworkManager::imageLoaded, this, &AOLayer::onImageLoaded);
-  // qDebug() << "...";
-  QPixmap pixmap = get_pixmap(ao_app->net_manager->streamed_image);
-  
-  if (frame_loader.isRunning())
-    exit_loop = true;
-  this->show();
-  this->clear();
-  this->freeze();
-  movie_frames.clear();
-  movie_delays.clear();
-  this->set_frame(pixmap);
-  //this->set_frame(get_pixmap(ao_app->net_manager->streamed_image));
-  // this->set_frame(ao_app->net_manager->streamed_pixmap);
-  // qDebug() << "Started streaming playback.";
+void AOLayer::on_url_downloaded(const QString &relativePath)
+{
+  if (m_pending_url.isEmpty() || relativePath != m_pending_url) {
+    return;
+  }
+
+  const QString remoteUrl = m_pending_url;
+  m_pending_url.clear();
+  const QString localPath = ao_app->webcache()->cachedUrlPath(remoteUrl);
+  if (localPath.isEmpty()) {
+    kill();
+    return;
+  }
+  start_playback(localPath);
+}
+
+void AOLayer::on_url_failed(const QString &relativePath)
+{
+  if (m_pending_url.isEmpty() || relativePath != m_pending_url) {
+    return;
+  }
+  m_pending_url.clear();
+  kill();
 }
 
 void AOLayer::fade(bool in, int duration)

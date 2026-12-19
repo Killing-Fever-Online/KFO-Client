@@ -33,7 +33,6 @@ private:
     QString sfx;
     QString character;
     QString misc;
-    QString relativePath;
   };
 
   QWidget *m_parent;

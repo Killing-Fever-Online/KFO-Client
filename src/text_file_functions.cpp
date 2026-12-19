@@ -534,37 +534,13 @@ QString AOApplication::get_blips(QString p_char)
 
 QString AOApplication::download_blips(QString p_char)
 {
-  if (!Options::getInstance().webcacheEnabled() || asset_url.isEmpty())
-  {
-    return QString();
-  }
-
-  const QStringList extensions = assetExtensions(
-      "blip_extensions", {".opus", ".ogg", ".mp3", ".wav"});
-  if (extensions.isEmpty())
-  {
-    // The manifest is authoritative and didn't advertise blip extensions.
-    return QString();
-  }
-
   const QString f_result = get_blip_name(p_char);
   const QVector<VPath> pathlist = {
       get_sounds_path(f_result),
       get_sounds_path("../blips/" + f_result),
       get_sounds_path("sfx-blip" + f_result),
   };
-
-  for (const VPath &path : pathlist)
-  {
-    QString lowerPath = webcache()->resolve(path.toQString(), extensions);
-    if (!lowerPath.isEmpty())
-    {
-      webcache()->download(lowerPath);
-      return lowerPath;
-    }
-  }
-
-  return QString();
+  return download_audio_asset(pathlist, AssetClass::Blips);
 }
 
 QString AOApplication::get_emote_property(QString p_char, QString p_emote,

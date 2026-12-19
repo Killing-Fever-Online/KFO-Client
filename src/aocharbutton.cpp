@@ -40,6 +40,13 @@ AOCharButton::AOCharButton(QWidget *parent, AOApplication *p_ao_app, int x_pos,
   ui_selector->hide();
 
   connect(ao_app->webcache(), &WebCache::fileDownloaded, this, &AOCharButton::set_webpath);
+  connect(ao_app->webcache(), &WebCache::downloadFailed, this,
+          [this](const QString &relativePath) {
+            if (relativePath == download_path) {
+              download_path.clear();
+              set_image(character);
+            }
+          });
 }
 
 void AOCharButton::reset()
@@ -67,24 +74,15 @@ void AOCharButton::set_passworded() { ui_passworded->show(); }
 void AOCharButton::set_image(QString p_character)
 {
   character = p_character;
-  VPath char_path = ao_app->get_character_path(p_character, "char_icon");
-  // Local lookups always use the broad list; only remote probing is governed
-  // by the server manifest.
+  const VPath char_path = ao_app->get_character_path(p_character, "char_icon");
   const QStringList local_extensions = {".png", ".webp"};
-  QString image_path = ao_app->get_real_path(char_path, local_extensions);
-
-  // WebCache DL the character icon
-  if (Options::getInstance().webcacheEnabled() && !file_exists(image_path)) {
-    const QStringList extensions = ao_app->assetExtensions("charicon_extensions", local_extensions);
-    if (!extensions.isEmpty()) {
-      QString lowerPath = ao_app->webcache()->resolve(char_path.toQString(), extensions);
-      qDebug() << "WebCache: resolving char icon of " << char_path.toQString();
-      if (!lowerPath.isEmpty()) {
-        qDebug() << "WebCache: starting download of char icon " << lowerPath;
-        download_path = lowerPath;
-        ao_app->webcache()->download(lowerPath);
-        return;
-      }
+  const QString image_path = ao_app->get_real_path(char_path, local_extensions);
+  if (image_path.isEmpty()) {
+    const QString lowerPath =
+        ao_app->webcache()->requestAsset(AssetClass::CharIcon, char_path.toQString());
+    if (!lowerPath.isEmpty()) {
+      download_path = lowerPath;
+      return;
     }
   }
   set_image_path(image_path);

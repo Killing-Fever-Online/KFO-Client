@@ -1,6 +1,4 @@
 #include "aoblipplayer.h"
-#include "file_functions.h"
-#include "options.h"
 #include "webcache.h"
 
 AOBlipPlayer::AOBlipPlayer(QWidget *parent, AOApplication *p_ao_app)
@@ -13,26 +11,25 @@ AOBlipPlayer::AOBlipPlayer(QWidget *parent, AOApplication *p_ao_app)
   connect(ao_app->webcache(), &WebCache::downloadFailed, this, &AOBlipPlayer::on_webcache_download_failed);
 }
 
-void AOBlipPlayer::set_blips(QString p_sfx)
+void AOBlipPlayer::set_blips(QString p_char)
 {
-  QString f_path = ao_app->get_sfx_suffix(ao_app->get_sounds_path(p_sfx));
-
-  if (!file_exists(f_path) && Options::getInstance().webcacheEnabled())
+  QString f_path = ao_app->get_sfx_suffix(
+      ao_app->get_sounds_path(ao_app->get_blips(p_char)));
+  if (f_path.isEmpty())
   {
-    const QStringList extensions = ao_app->assetExtensions(
-        "blip_extensions", {".opus", ".ogg", ".mp3", ".wav"});
-
-    if (!extensions.isEmpty())
+    const QString lowerPath = ao_app->download_blips(p_char);
+    if (!lowerPath.isEmpty())
     {
-      const QString lowerPath = ao_app->webcache()->resolve(ao_app->get_sounds_path(p_sfx).toQString(), extensions);
-      if (!lowerPath.isEmpty())
-      {
-        m_pending_sfx = p_sfx;
-        m_pending_path = lowerPath;
-        ao_app->webcache()->download(lowerPath);
-        return;
-      }
+      m_pending_char = p_char;
+      m_pending_path = lowerPath;
+      return;
     }
+    f_path = ao_app->get_sfx_suffix(
+        ao_app->get_sounds_path(ao_app->get_blips(p_char)));
+  }
+  if (f_path.isEmpty())
+  {
+    return;
   }
 
   for (int n_stream = 0; n_stream < 5; ++n_stream) {
@@ -91,10 +88,10 @@ void AOBlipPlayer::on_webcache_file_downloaded(const QString &relativePath)
     return;
   }
 
-  const QString pending_sfx = m_pending_sfx;
-  m_pending_sfx.clear();
+  const QString pending_char = m_pending_char;
+  m_pending_char.clear();
   m_pending_path.clear();
-  set_blips(pending_sfx);
+  set_blips(pending_char);
 }
 
 void AOBlipPlayer::on_webcache_download_failed(const QString &relativePath)
@@ -104,9 +101,8 @@ void AOBlipPlayer::on_webcache_download_failed(const QString &relativePath)
     return;
   }
 
-  const QString pending_sfx = m_pending_sfx;
-  m_pending_sfx.clear();
+  const QString pending_char = m_pending_char;
+  m_pending_char.clear();
   m_pending_path.clear();
-  // Re-run resolution so the next advertised extension can be attempted.
-  set_blips(pending_sfx);
+  set_blips(pending_char);
 }

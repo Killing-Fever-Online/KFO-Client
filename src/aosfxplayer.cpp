@@ -1,6 +1,4 @@
 #include "aosfxplayer.h"
-#include "file_functions.h"
-#include "options.h"
 #include "webcache.h"
 
 AOSfxPlayer::AOSfxPlayer(QWidget *parent, AOApplication *p_ao_app)
@@ -33,10 +31,7 @@ void AOSfxPlayer::loop_clear()
 void AOSfxPlayer::play(QString p_sfx, QString p_character, QString p_misc)
 {
   QString path = ao_app->get_sfx(p_sfx, p_misc, p_character);
-
-  // If the sound is not present locally, request it through the webcache and
-  // play it once the download finishes.
-  if (path.isEmpty() && Options::getInstance().webcacheEnabled())
+  if (path.isEmpty())
   {
     const QString lowerPath = ao_app->download_sfx(p_sfx, p_misc, p_character);
     if (!lowerPath.isEmpty())
@@ -45,10 +40,14 @@ void AOSfxPlayer::play(QString p_sfx, QString p_character, QString p_misc)
       pending.sfx = p_sfx;
       pending.character = p_character;
       pending.misc = p_misc;
-      pending.relativePath = lowerPath;
       m_pending_sfx.insert(lowerPath, pending);
       return;
     }
+    path = ao_app->get_sfx(p_sfx, p_misc, p_character);
+  }
+  if (path.isEmpty())
+  {
+    return;
   }
 
   for (int i = 0; i < m_channelmax; ++i) {
