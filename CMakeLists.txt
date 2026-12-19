@@ -20,6 +20,7 @@ find_package(LibArchive REQUIRED)
 
 qt_add_executable(Attorney_Online
   src/main.cpp
+  src/assetformats.h
   src/aoapplication.h
   src/archive_drop_handler.h
   src/archive_extractor.h
@@ -67,7 +68,8 @@ qt_add_executable(Attorney_Online
   src/widgets/moderator_dialog.h
   src/widgets/playerlistwidget.h
   src/webcache.h
-src/aoapplication.cpp
+  src/assetformats.cpp
+  src/aoapplication.cpp
   src/archive_drop_handler.cpp
   src/archive_extractor.cpp
   src/aoblipplayer.cpp
@@ -150,6 +152,11 @@ if(WIN32)
     set(APP_ICON_RESOURCE_WINDOWS "${CMAKE_CURRENT_SOURCE_DIR}/resource/logo-client.rc")
     target_sources(Attorney_Online PRIVATE ${APP_ICON_RESOURCE_WINDOWS})
   endif()
+endif()
+
+include(CTest)
+if(BUILD_TESTING)
+  add_subdirectory(tests)
 endif()
 
 if(APPLE)
