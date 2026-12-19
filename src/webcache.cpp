@@ -42,11 +42,16 @@ WebCache::WebCache(AOApplication *parent)
 {
   connect(m_network_manager, &QNetworkAccessManager::finished,
           this, &WebCache::onDownloadFinished);
+  qDebug() << "WebCache: Cache directory" << cacheDir();
 }
 
 QString WebCache::cacheDir() const
 {
+#ifdef Q_OS_LINUX
+  return get_app_dir_path() + "/webcache/";
+#else
   return QCoreApplication::applicationDirPath() + "/webcache/";
+#endif
 }
 
 bool WebCache::remoteAssetsActive() const
@@ -106,6 +111,7 @@ bool WebCache::fetchExtensions()
   m_pending_downloads.clear();
   m_failed_downloads.clear();
   if (!remoteAssetsActive()) {
+    qDebug() << "WebCache: ASS downloads are disabled";
     m_formats.clearManifest();
     return false;
   }
@@ -368,6 +374,7 @@ void WebCache::onDownloadFinished(QNetworkReply *reply)
     return;
   }
 
+  qDebug() << "WebCache: Cached" << localPath;
   emit fileDownloaded(relativePath);
   reply->deleteLater();
 }
