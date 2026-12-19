@@ -21,6 +21,7 @@
 #include <QMessageBox>
 #include <QSet>
 #include <QUrl>
+#include <QWindow>
 
 static QtMessageHandler original_message_handler;
 static AOApplication *message_handler_context;
@@ -107,6 +108,9 @@ void AOApplication::construct_lobby()
     return;
   }
 
+  demo_mode = false;
+  server_software.clear();
+
   w_lobby = new Lobby(this, net_manager);
   lobby_constructed = true;
 
@@ -143,14 +147,14 @@ void AOApplication::show_demo_controls()
       !demo_server->player()->hasFile()) {
     return;
   }
-  QWidget *parent = nullptr;
-  if (courtroom_constructed)
-    parent = w_courtroom;
-  else if (lobby_constructed)
-    parent = w_lobby;
-  if (parent && demo_controls->parentWidget() != parent) {
-    const Qt::WindowFlags flags = demo_controls->windowFlags();
-    demo_controls->setParent(parent, flags);
+  demo_controls->winId();
+  QWidget *mainWindow = courtroom_constructed
+                            ? static_cast<QWidget *>(w_courtroom)
+                            : static_cast<QWidget *>(w_lobby);
+  if (mainWindow && mainWindow->windowHandle() &&
+      demo_controls->windowHandle()) {
+    demo_controls->windowHandle()->setTransientParent(
+        mainWindow->windowHandle());
   }
   demo_controls->show();
   demo_controls->raise();
@@ -164,10 +168,8 @@ void AOApplication::destruct_lobby()
     return;
   }
 
-  if (demo_controls && demo_controls->parentWidget() == w_lobby) {
+  if (demo_controls)
     demo_controls->hide();
-    demo_controls->setParent(nullptr, demo_controls->windowFlags());
-  }
   delete w_lobby;
   w_lobby = nullptr;
   lobby_constructed = false;
@@ -297,10 +299,8 @@ void AOApplication::destruct_courtroom()
     return;
   }
 
-  if (demo_controls && demo_controls->parentWidget() == w_courtroom) {
+  if (demo_controls)
     demo_controls->hide();
-    demo_controls->setParent(nullptr, demo_controls->windowFlags());
-  }
   delete w_courtroom;
   w_courtroom = nullptr;
   courtroom_constructed = false;

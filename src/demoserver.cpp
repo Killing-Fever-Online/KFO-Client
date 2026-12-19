@@ -27,6 +27,8 @@ DemoServer::~DemoServer() = default;
 void DemoServer::set_demo_file(const QString &filepath)
 {
   filename = filepath;
+  if (m_player)
+    m_player->stop();
 }
 
 bool DemoServer::open_file()
@@ -39,53 +41,50 @@ bool DemoServer::open_file()
   return true;
 }
 
-void DemoServer::start_server()
+bool DemoServer::start_server()
 {
   if (server_started)
-    return;
+    return true;
   if (!tcp_server->listen(QHostAddress::LocalHost, 0)) {
     qCritical() << "Could not start demo playback server...";
     qDebug() << tcp_server->errorString();
-    return;
+    return false;
   }
   port = tcp_server->serverPort();
   qInfo() << "Demo server started at port" << port;
   server_started = true;
-}
-
-void DemoServer::destroy_connection()
-{
-  QTcpSocket *temp_socket = tcp_server->nextPendingConnection();
-  if (!temp_socket)
-    return;
-  connect(temp_socket, &QAbstractSocket::disconnected, temp_socket,
-          &QObject::deleteLater);
-  temp_socket->disconnectFromHost();
+  return true;
 }
 
 void DemoServer::accept_connection()
 {
-  if (client_sock) {
-    qWarning() << "Multiple connections to demo server disallowed.";
-    destroy_connection();
-    return;
-  }
+  while (tcp_server->hasPendingConnections()) {
+    QTcpSocket *socket = tcp_server->nextPendingConnection();
+    if (!socket)
+      continue;
 
-  if (filename.isEmpty() || !load_demo(filename)) {
-    destroy_connection();
-    return;
-  }
+    if (client_sock) {
+      QTcpSocket *old = client_sock;
+      client_sock = nullptr;
+      disconnect(old, nullptr, this, nullptr);
+      old->abort();
+      old->deleteLater();
+    }
 
-  client_sock = tcp_server->nextPendingConnection();
-  if (!client_sock) {
-    emit session_ended();
-    return;
+    if (filename.isEmpty() || !load_demo(filename)) {
+      connect(socket, &QAbstractSocket::disconnected, socket,
+              &QObject::deleteLater);
+      socket->disconnectFromHost();
+      continue;
+    }
+
+    client_sock = socket;
+    connect(client_sock, &QAbstractSocket::disconnected, this,
+            &DemoServer::client_disconnect);
+    connect(client_sock, &QAbstractSocket::readyRead, this,
+            &DemoServer::recv_data);
+    client_sock->write("decryptor#NOENCRYPT#%");
   }
-  connect(client_sock, &QAbstractSocket::disconnected, this,
-          &DemoServer::client_disconnect);
-  connect(client_sock, &QAbstractSocket::readyRead, this,
-          &DemoServer::recv_data);
-  client_sock->write("decryptor#NOENCRYPT#%");
 }
 
 void DemoServer::recv_data()
@@ -146,11 +145,12 @@ void DemoServer::handle_packet(AOPacket *p_packet)
     send_packet(QStringLiteral("SM#%"));
   } else if (header == QStringLiteral("RD")) {
     send_packet(QStringLiteral("DONE#%"));
-  } else if (header == QStringLiteral("CC")) {
-    send_packet(QStringLiteral("PV#0#CID#-1#%"));
     send_demo_message(
         tr("Demo file loaded. Use the Demo Controls window or send /play in "
            "OOC to begin playback."));
+  } else if (header == QStringLiteral("CC")) {
+    // Demo playback never uses character selection. Ignore late CC packets
+    // instead of replying with a PV that would re-enter the courtroom.
   } else if (header == QStringLiteral("CT") && contents.size() > 1) {
     const QString command = contents.at(1).trimmed();
     const QStringList args = command.split(QLatin1Char(' '), Qt::SkipEmptyParts);
@@ -272,10 +272,14 @@ void DemoServer::send_packet(const QString &packet)
 
 void DemoServer::client_disconnect()
 {
-  if (client_sock)
-    client_sock->deleteLater();
-  client_sock = nullptr;
-  if (m_player)
-    m_player->stop();
-  emit session_ended();
+  auto *socket = qobject_cast<QTcpSocket *>(sender());
+  if (!socket)
+    return;
+  if (client_sock == socket) {
+    client_sock = nullptr;
+    if (m_player)
+      m_player->stop();
+    emit session_ended();
+  }
+  socket->deleteLater();
 }

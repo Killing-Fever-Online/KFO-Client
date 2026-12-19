@@ -24,11 +24,10 @@ public:
   bool open_file();
 
 public slots:
-  void start_server();
+  bool start_server();
 
 private slots:
   void accept_connection();
-  void destroy_connection();
   void recv_data();
   void client_disconnect();
 

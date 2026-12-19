@@ -896,7 +896,10 @@ Courtroom::Courtroom(AOApplication *p_ao_app) : QMainWindow()
           });
 
   set_widgets();
-  set_char_select();
+  if (ao_app->demo_mode)
+    ui_char_select_background->hide();
+  else
+    set_char_select();
 }
 
 void Courtroom::on_application_state_changed(Qt::ApplicationState state)
@@ -1675,13 +1678,13 @@ void Courtroom::done_received()
   m_cid = -1;
   ao_app->net_manager->set_character_id(m_cid);
 
-  if (char_list.size() > 0 &&
-      ao_app->server_software != QStringLiteral("DEMOINTERNAL"))
+  if (char_list.size() > 0 && !ao_app->demo_mode)
   {
     set_char_select();
   }
   else
   {
+    ui_char_select_background->hide();
     update_character(m_cid);
     enter_courtroom();
     set_courtroom_size();
@@ -2856,8 +2859,13 @@ void Courtroom::restoreDemoSnapshot(const DemoSnapshot &snapshot)
       continue;
     const DemoClockState &state = snapshot.clocks.at(id);
     AOClockLabel *clock = ui_clock[id];
+    const std::chrono::milliseconds interval =
+        state.clockInterval > std::chrono::milliseconds::zero()
+            ? state.clockInterval
+            : std::chrono::milliseconds(1000 / 60);
     clock->reset();
-    clock->set_interval(state.intervalMs > 0 ? state.intervalMs : 1000 / 60);
+    clock->set_interval(static_cast<qint64>(
+        interval / std::chrono::milliseconds(1)));
     clock->set_format(state.format, state.remainingMs);
     clock->set(state.remainingMs, true);
     if (state.running && state.remainingMs > 0)
@@ -6741,6 +6749,9 @@ void Courtroom::on_guilty_clicked()
 
 void Courtroom::on_change_character_clicked()
 {
+  if (ao_app->demo_mode)
+    return;
+
   sfx_player->set_muted(true);
   blip_player->set_muted(true);
   ui_vp_video->set_muted(true);

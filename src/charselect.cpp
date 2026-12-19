@@ -129,6 +129,9 @@ void Courtroom::set_char_select()
 
 void Courtroom::set_char_select_page()
 {
+  if (ao_app->demo_mode)
+    return;
+
   ui_char_select_background->show();
 
   ui_char_select_left->hide();
@@ -195,6 +198,9 @@ void Courtroom::on_char_list_double_clicked(QTreeWidgetItem *p_item, int column)
 
 void Courtroom::char_clicked(int n_char)
 {
+  if (ao_app->demo_mode)
+    return;
+
   if (n_char != -1)
   {
     QString char_name = char_list.at(n_char).name;
@@ -402,7 +408,7 @@ void Courtroom::character_loading_finished()
   stop_char_icon_warmup();
   char_icon_warmup_index = 0;
 
-  if (ui_char_select_background->isVisible()) {
+  if (!ao_app->demo_mode && ui_char_select_background->isVisible()) {
     filter_character_list();
     start_char_icon_warmup();
   }

@@ -132,6 +132,7 @@ public:
   int client_id = 0;
 
   QString server_software = "";
+  bool demo_mode = false;
 
   int char_list_size = 0;
   int loaded_chars = 0;

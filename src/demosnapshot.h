@@ -6,6 +6,7 @@
 #include <QString>
 #include <QVector>
 #include <array>
+#include <chrono>
 
 struct DemoClockState {
   bool visible = false;
@@ -13,7 +14,8 @@ struct DemoClockState {
   bool hasValue = false;
   qint64 remainingMs = 0;
   QString format = QStringLiteral("hh:mm:ss");
-  qint64 intervalMs = 1000 / 60;
+  std::chrono::milliseconds clockInterval =
+      std::chrono::milliseconds(1000 / 60);
 };
 
 struct DemoSnapshot {

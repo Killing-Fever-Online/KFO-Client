@@ -1,6 +1,9 @@
 #include "widgets/demo_control_window.h"
 
+#include "aoapplication.h"
+#include "courtroom.h"
 #include "file_functions.h"
+#include "lobby.h"
 #include "options.h"
 
 #include <QApplication>
@@ -32,8 +35,7 @@ DemoControlWindow::DemoControlWindow(QWidget *parent) : QDialog(parent)
 {
   setWindowTitle(tr("Demo Controls"));
   setWindowIcon(QIcon(":/resource/logo_ao2.png"));
-  setWindowFlags(Qt::Tool | Qt::WindowTitleHint | Qt::CustomizeWindowHint |
-                 Qt::WindowStaysOnTopHint);
+  setWindowFlags(Qt::Tool | Qt::WindowStaysOnTopHint);
   setAttribute(Qt::WA_DeleteOnClose, false);
 
   QUiLoader loader;
@@ -195,7 +197,14 @@ void DemoControlWindow::closeEvent(QCloseEvent *event)
   QTimer::singleShot(0, this, [this]() {
     if (QApplication::closingDown() || isVisible())
       return;
-    QWidget *mainWindow = parentWidget() ? parentWidget()->window() : nullptr;
+    const auto *app = qobject_cast<AOApplication *>(QCoreApplication::instance());
+    QWidget *mainWindow = nullptr;
+    if (app) {
+      if (app->courtroom_constructed)
+        mainWindow = app->w_courtroom;
+      else if (app->lobby_constructed)
+        mainWindow = app->w_lobby;
+    }
     if (!mainWindow || !mainWindow->isVisible())
       return;
     QMessageBox::information(

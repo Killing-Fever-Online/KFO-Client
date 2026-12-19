@@ -73,6 +73,7 @@ void AOApplication::server_packet_received(AOPacket *p_packet)
 
     client_id = f_contents.at(0).toInt();
     server_software = f_contents.at(1);
+    demo_mode = server_software == QStringLiteral("DEMOINTERNAL");
 
     net_manager->server_connected(true);
 
@@ -363,7 +364,7 @@ void AOApplication::server_packet_received(AOPacket *p_packet)
     courtroom_loaded = true;
 
     destruct_lobby();
-    if (server_software == QStringLiteral("DEMOINTERNAL"))
+    if (demo_mode)
       show_demo_controls();
     log_to_demo = false;
   }

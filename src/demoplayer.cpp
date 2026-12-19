@@ -7,6 +7,7 @@
 #include <QMessageBox>
 #include <QTextStream>
 #include <QTimer>
+#include <algorithm>
 #include <climits>
 
 namespace {
@@ -384,10 +385,10 @@ void DemoPlayer::stepBackward()
       previousFrames.append(event.startMs);
   }
   const int framesBack = wasPlaying ? 2 : 1;
+  const qsizetype index =
+      std::max<qsizetype>(0, previousFrames.size() - framesBack);
   const qint64 target =
-      previousFrames.isEmpty()
-          ? 0
-          : previousFrames.at(qMax(0, previousFrames.size() - framesBack));
+      previousFrames.isEmpty() ? 0 : previousFrames.at(index);
 
   seekToMsInternal(target, false);
 
@@ -710,7 +711,7 @@ void DemoPlayer::schedulePlayback()
 
       const qint64 effective = effectiveWaitMs(logicalDuration);
       const qint64 skipped =
-          event.durationMs - qMin(effective, event.durationMs);
+          event.durationMs - (std::min)(effective, event.durationMs);
       ++m_nextIndex;
       m_waiting = true;
       m_waitIsMinimumDelay = false;
@@ -858,7 +859,8 @@ DemoSnapshot DemoPlayer::buildSnapshot(int eventCount,
 
   bool seenMessage = false;
   bool segmentWaitAdjusted = false;
-  const int count = qBound(0, eventCount, m_events.size());
+  const int count = static_cast<int>(
+      std::clamp<qsizetype>(eventCount, 0, m_events.size()));
   for (int i = 0; i < count; ++i) {
     const Event &event = m_events.at(i);
     if (event.isWait) {

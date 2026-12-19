@@ -187,7 +187,8 @@ void applyDemoStatePacket(DemoSnapshot &snapshot, const QString &packet)
     const int id = contents.at(0).toInt();
     if (id < 0 || id >= DemoSnapshot::clockCount)
       return;
-    snapshot.clocks.at(id).intervalMs = contents.at(1).toLongLong();
+    snapshot.clocks.at(id).clockInterval = std::chrono::milliseconds(
+        contents.at(1).toLongLong());
   }
   else if (header == QStringLiteral("CL")) {
     if (contents.size() > 1) {
