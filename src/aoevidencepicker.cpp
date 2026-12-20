@@ -18,10 +18,10 @@
 #include <QMessageBox>
 #include <QPushButton>
 #include <QShowEvent>
+#include <QSizePolicy>
 #include <QVBoxLayout>
 
 #include <algorithm>
-#include <utility>
 
 AOEvidencePicker::AOEvidencePicker(AOApplication *p_ao_app, QWidget *parent)
     : QDialog(parent), ao_app(p_ao_app)
@@ -31,8 +31,17 @@ AOEvidencePicker::AOEvidencePicker(AOApplication *p_ao_app, QWidget *parent)
 
   auto *layout = new QVBoxLayout(this);
   m_search = new QLineEdit(this);
-  m_search->setPlaceholderText(tr("Search evidence images"));
+  m_search->setObjectName(QStringLiteral("evidenceImageSearch"));
+  m_search->setPlaceholderText(tr("Search all evidence images..."));
+  m_search->setToolTip(tr("Filter every page by filename"));
   m_search->setClearButtonEnabled(true);
+  m_search->setMinimumHeight(32);
+  m_search->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+  // Courtroom's theme stylesheet is inherited by this child dialog. Keep the
+  // search input visible instead of letting its transparent QLineEdit rule win.
+  m_search->setStyleSheet(QStringLiteral(
+      "QLineEdit { background-color: #ffffff; color: #000000; "
+      "border: 1px solid #808080; padding: 4px; }"));
   layout->addWidget(m_search);
 
   m_list = new QListWidget(this);
@@ -74,7 +83,7 @@ AOEvidencePicker::AOEvidencePicker(AOApplication *p_ao_app, QWidget *parent)
   bottomLayout->addWidget(m_buttons);
   layout->addLayout(bottomLayout);
 
-  connect(m_search, &QLineEdit::textEdited, this, &AOEvidencePicker::filterFiles);
+  connect(m_search, &QLineEdit::textChanged, this, &AOEvidencePicker::filterFiles);
   connect(m_list, &QListWidget::itemSelectionChanged,
           this, &AOEvidencePicker::updateOkButton);
   connect(m_list, &QListWidget::itemDoubleClicked, this,
@@ -120,6 +129,7 @@ AOEvidencePicker::AOEvidencePicker(AOApplication *p_ao_app, QWidget *parent)
 void AOEvidencePicker::showEvent(QShowEvent *event)
 {
   QDialog::showEvent(event);
+  m_search->setFocus(Qt::OtherFocusReason);
   pumpThumbnailQueue();
 }
 
@@ -204,15 +214,7 @@ void AOEvidencePicker::rebuildFileList()
 
 void AOEvidencePicker::filterFiles()
 {
-  const QString needle = m_search->text().trimmed();
-  m_filtered_files.clear();
-  for (const QString &filename : std::as_const(m_files))
-  {
-    if (filename.contains(needle, Qt::CaseInsensitive))
-    {
-      m_filtered_files.append(filename);
-    }
-  }
+  m_filtered_files = EvidenceImageUtils::filterByName(m_files, m_search->text());
   m_page = 0;
   rebuildPage();
 }

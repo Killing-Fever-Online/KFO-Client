@@ -9,6 +9,7 @@ class TestEvidenceImageUtils : public QObject
 private slots:
   void localFilesTakePriorityWithoutReorderingRemoteFiles();
   void rejectsNonImagesAndMetadataSidecars();
+  void searchFiltersTheWholeListCaseInsensitively();
 };
 
 void TestEvidenceImageUtils::localFilesTakePriorityWithoutReorderingRemoteFiles()
@@ -35,6 +36,22 @@ void TestEvidenceImageUtils::rejectsNonImagesAndMetadataSidecars()
   QVERIFY(!EvidenceImageUtils::isImageFile(QStringLiteral("evidence.webp.ini")));
   QVERIFY(!EvidenceImageUtils::isImageFile(QStringLiteral("notes.txt")));
   QVERIFY(!EvidenceImageUtils::isImageFile(QString()));
+}
+
+void TestEvidenceImageUtils::searchFiltersTheWholeListCaseInsensitively()
+{
+  QStringList files;
+  for (int i = 0; i < 60; ++i)
+  {
+    files.append(QString::number(i) + QStringLiteral(".webp"));
+  }
+  files.append(QStringLiteral("empty.png"));
+
+  QCOMPARE(EvidenceImageUtils::filterByName(files, QStringLiteral("  EMPTY  ")),
+           QStringList{QStringLiteral("empty.png")});
+  QCOMPARE(EvidenceImageUtils::filterByName(files, QString()), files);
+  QVERIFY(EvidenceImageUtils::filterByName(files, QStringLiteral("missing"))
+              .isEmpty());
 }
 
 QTEST_GUILESS_MAIN(TestEvidenceImageUtils)

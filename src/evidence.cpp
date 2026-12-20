@@ -439,6 +439,18 @@ void Courtroom::on_evidence_clicked(int p_id)
   }
   else if (f_real_id > local_evidence_list.size())
     return;
+
+  if (local_evidence_list.at(f_real_id).image.compare(
+          QStringLiteral("empty.png"), Qt::CaseInsensitive) == 0)
+  {
+    on_evidence_double_clicked(p_id);
+    if (ui_evidence_overlay->isVisible())
+    {
+      ui_evidence_name->setFocus(Qt::OtherFocusReason);
+      ui_evidence_name->selectAll();
+    }
+    return;
+  }
   
   if (!Options::getInstance().evidenceDoubleClickEdit()){
     on_evidence_double_clicked(p_id);

@@ -16,6 +16,20 @@ inline bool isImageFile(const QString &filename)
   return formats.contains(QFileInfo(filename).suffix().toLower());
 }
 
+inline QStringList filterByName(const QStringList &files, const QString &needle)
+{
+  const QString query = needle.trimmed();
+  QStringList result;
+  for (const QString &filename : files)
+  {
+    if (filename.contains(query, Qt::CaseInsensitive))
+    {
+      result.append(filename);
+    }
+  }
+  return result;
+}
+
 inline QStringList mergeFiles(const QStringList &localFiles,
                               const QStringList &remoteFiles)
 {
