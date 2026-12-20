@@ -1,7 +1,9 @@
 #include "file_functions.h"
 
+#include <QDesktopServices>
 #include <QFile>
 #include <QProcess>
+#include <QUrl>
 #include <QStandardPaths>
 
 bool file_exists(QString file_path)
@@ -29,6 +31,22 @@ bool exists(QString p_path)
   QFile file(p_path);
 
   return file.exists();
+}
+
+void openFileLocation(const QString &filePath)
+{
+  if (filePath.isEmpty())
+  {
+    return;
+  }
+#if defined(Q_OS_WIN)
+  QProcess::startDetached(
+      QStringLiteral("explorer.exe"),
+      {QStringLiteral("/select,"), QDir::toNativeSeparators(filePath)});
+#else
+  QDesktopServices::openUrl(
+      QUrl::fromLocalFile(QFileInfo(filePath).absolutePath()));
+#endif
 }
 
 QString get_app_dir_path()

@@ -177,6 +177,8 @@ public:
   // missing remotely, pendingPath receives its normalized cache path.
   QString get_evidence_image_path(const QString &p_file,
                                   QString *pendingPath = nullptr);
+  // Returns only a base/mount file, never a webcache or remote fallback.
+  QString get_local_evidence_path(const QString &p_file);
   QVector<VPath> get_asset_paths(QString p_element, QString p_theme="", QString p_subtheme="", QString p_default_theme="", QString p_misc="", QString p_character="", QString p_placeholder="");
   QString get_asset_path(QVector<VPath> pathlist);
   QString get_image_path(QVector<VPath> pathlist, bool static_image=false);

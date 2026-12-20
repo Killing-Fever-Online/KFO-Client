@@ -9,6 +9,7 @@
 bool file_exists(QString file_path);
 bool dir_exists(QString file_path);
 bool exists(QString p_path);
+void openFileLocation(const QString &filePath);
 QString get_app_dir_path();
 QString get_base_path();
 QString get_packages_path();

@@ -10,6 +10,7 @@ private slots:
   void localFilesTakePriorityWithoutReorderingRemoteFiles();
   void rejectsNonImagesAndMetadataSidecars();
   void searchFiltersTheWholeListCaseInsensitively();
+  void evidencePathsPreserveSubfolders();
 };
 
 void TestEvidenceImageUtils::localFilesTakePriorityWithoutReorderingRemoteFiles()
@@ -52,6 +53,24 @@ void TestEvidenceImageUtils::searchFiltersTheWholeListCaseInsensitively()
   QCOMPARE(EvidenceImageUtils::filterByName(files, QString()), files);
   QVERIFY(EvidenceImageUtils::filterByName(files, QStringLiteral("missing"))
               .isEmpty());
+}
+
+void TestEvidenceImageUtils::evidencePathsPreserveSubfolders()
+{
+  QVERIFY(EvidenceImageUtils::isEvidenceListing(QStringLiteral("evidence")));
+  QVERIFY(EvidenceImageUtils::isEvidenceListing(QStringLiteral("evidence/cases")));
+  QVERIFY(!EvidenceImageUtils::isEvidenceListing(QStringLiteral("evidence2")));
+  QVERIFY(!EvidenceImageUtils::isEvidenceListing(QStringLiteral("../evidence")));
+  QCOMPARE(EvidenceImageUtils::evidenceSubdirectory(QStringLiteral("evidence")),
+           QString());
+  QCOMPARE(EvidenceImageUtils::evidenceSubdirectory(
+               QStringLiteral("evidence/cases/2026")),
+           QStringLiteral("cases/2026"));
+  QCOMPARE(EvidenceImageUtils::qualifiedName(QStringLiteral("cases"),
+                                              QStringLiteral("empty.png")),
+           QStringLiteral("cases/empty.png"));
+  QCOMPARE(EvidenceImageUtils::qualifiedName(QString(), QStringLiteral("empty.png")),
+           QStringLiteral("empty.png"));
 }
 
 QTEST_GUILESS_MAIN(TestEvidenceImageUtils)

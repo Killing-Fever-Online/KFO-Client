@@ -290,6 +290,40 @@ VPath AOApplication::get_evidence_path(QString p_file)
   return VPath("evidence/" + p_file);
 }
 
+QString AOApplication::get_local_evidence_path(const QString &p_file)
+{
+  if (p_file.isEmpty())
+  {
+    return {};
+  }
+  if (QFileInfo(p_file).isAbsolute())
+  {
+    return file_exists(p_file) ? p_file : QString{};
+  }
+
+  QStringList bases = m_mounts->resolvedMountPaths();
+  bases.prepend(get_base_path());
+  std::reverse(bases.begin(), bases.end());
+  const VPath evidence_path = get_evidence_path(p_file);
+  for (const QString &base : bases)
+  {
+    const QDir baseDir(base);
+    const QString basePath = QDir::cleanPath(baseDir.absolutePath());
+    QString path = QDir::cleanPath(
+        baseDir.absoluteFilePath(evidence_path.toQString()));
+    if (path != basePath && !path.startsWith(basePath + "/"))
+    {
+      continue;
+    }
+    path = get_case_sensitive_path(path);
+    if (file_exists(path))
+    {
+      return path;
+    }
+  }
+  return {};
+}
+
 QString AOApplication::get_evidence_image_path(const QString &p_file,
                                                 QString *pendingPath)
 {

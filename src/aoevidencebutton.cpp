@@ -3,6 +3,8 @@
 #include "file_functions.h"
 #include "webcache.h"
 
+#include <QMenu>
+
 AOEvidenceButton::AOEvidenceButton(QWidget *p_parent, AOApplication *p_ao_app,
                                    int p_x, int p_y, int p_w, int p_h)
     : QPushButton(p_parent)
@@ -26,9 +28,12 @@ AOEvidenceButton::AOEvidenceButton(QWidget *p_parent, AOApplication *p_ao_app,
 
   this->move(p_x, p_y);
   this->resize(p_w, p_h);
+  this->setContextMenuPolicy(Qt::CustomContextMenu);
   //  this->setAcceptDrops(true);
 
   connect(this, &AOEvidenceButton::clicked, this, &AOEvidenceButton::on_clicked);
+  connect(this, &QPushButton::customContextMenuRequested,
+          this, &AOEvidenceButton::showContextMenu);
   connect(ao_app->webcache(), &WebCache::fileDownloaded,
           this, &AOEvidenceButton::set_webpath);
   connect(ao_app->webcache(), &WebCache::downloadFailed, this,
@@ -84,6 +89,21 @@ void AOEvidenceButton::set_image_path(const QString &imagePath)
   this->setStyleSheet("QPushButton { border-image: url(); }"
                       "QToolTip { background-image: url(); color: #000000; "
                       "background-color: #ffffff; border: 0px; }");
+}
+
+void AOEvidenceButton::showContextMenu(const QPoint &pos)
+{
+  const QString absolutePath = ao_app->get_local_evidence_path(m_image);
+  if (absolutePath.isEmpty())
+  {
+    return;
+  }
+
+  QMenu menu(this);
+  QAction *openAction = menu.addAction(tr("Open file location"));
+  connect(openAction, &QAction::triggered, this,
+          [absolutePath]() { openFileLocation(absolutePath); });
+  menu.exec(mapToGlobal(pos));
 }
 
 void AOEvidenceButton::set_theme_image(QString p_image)

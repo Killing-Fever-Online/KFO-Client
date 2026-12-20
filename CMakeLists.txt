@@ -45,6 +45,7 @@ qt_add_executable(Attorney_Online
   src/chatlogpiece.h
   src/courtroom.h
   src/datatypes.h
+  src/directorylisting.h
   src/debug_functions.h
   src/demoserver.h
   src/eventfilters.h

@@ -56,6 +56,7 @@ signals:
 
 private slots:
   void on_clicked();
+  void showContextMenu(const QPoint &pos);
 };
 
 #endif // AOEVIDENCEBUTTON_H

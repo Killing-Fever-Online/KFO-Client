@@ -39,6 +39,10 @@ signals:
   void fileDownloaded(const QString &relativePath);
   void downloadFailed(const QString &relativePath);
   void directoryDownloaded(const QString &relativePath, const QStringList &files);
+  // Includes immediate subdirectory names for recursive asset pickers.
+  void directoryListingDownloaded(const QString &relativePath,
+                                  const QStringList &files,
+                                  const QStringList &folders);
   void directoryDownloadFailed(const QString &relativePath);
   void extensionsLoaded();
   void extensionsFailed();

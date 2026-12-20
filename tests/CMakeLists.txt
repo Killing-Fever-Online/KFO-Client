@@ -30,3 +30,13 @@ target_include_directories(tst_evidenceimageutils PRIVATE ../src)
 target_link_libraries(tst_evidenceimageutils PRIVATE Qt6::Core Qt6::Test)
 
 add_test(NAME tst_evidenceimageutils COMMAND tst_evidenceimageutils)
+
+qt_add_executable(tst_directorylisting
+  tst_directorylisting.cpp
+  ../src/directorylisting.h
+)
+
+target_include_directories(tst_directorylisting PRIVATE ../src)
+target_link_libraries(tst_directorylisting PRIVATE Qt6::Core Qt6::Test)
+
+add_test(NAME tst_directorylisting COMMAND tst_directorylisting)

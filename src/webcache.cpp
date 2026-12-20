@@ -1,6 +1,7 @@
 #include "webcache.h"
 
 #include "aoapplication.h"
+#include "directorylisting.h"
 #include "file_functions.h"
 #include "options.h"
 
@@ -10,7 +11,6 @@
 #include <QFileInfo>
 #include <QNetworkReply>
 #include <QNetworkRequest>
-#include <QRegularExpression>
 #include <QSaveFile>
 #include <QTimer>
 #include <QUrl>
@@ -289,36 +289,15 @@ void WebCache::onDirectoryFinished(QNetworkReply *reply)
   }
 
   const QString html = QString::fromUtf8(reply->readAll());
-  const QRegularExpression expression(
-      "<a\\s+[^>]*href\\s*=\\s*[\"']([^\"']+)[\"']",
-      QRegularExpression::CaseInsensitiveOption);
-  QRegularExpressionMatchIterator matches = expression.globalMatch(html);
   const int maxFiles =
       reply->request().attribute(directoryLimitAttribute).toInt();
-  QStringList files;
-  QSet<QString> seen;
-  while (matches.hasNext() && (maxFiles <= 0 || files.size() < maxFiles)) {
-    const QRegularExpressionMatch match = matches.next();
-    QString filename =
-        QUrl::fromPercentEncoding(match.captured(1).toUtf8()).trimmed();
-    filename.replace("&amp;", "&", Qt::CaseInsensitive);
-    if (filename.isEmpty() || filename.size() > 1024 || filename == "."
-        || filename == ".." || filename.contains('/')
-        || filename.contains('\\') || filename.contains('?')
-        || filename.contains('#') || filename.contains("://")) {
-      continue;
-    }
-
-    const QString key = filename.toLower();
-    if (!seen.contains(key)) {
-      seen.insert(key);
-      files.append(filename);
-    }
-  }
+  const DirectoryListing::Result listing = DirectoryListing::parse(html, maxFiles);
 
   qDebug() << "WebCache: Directory" << relativePath << "contains"
-           << files.size() << "files";
-  emit directoryDownloaded(relativePath, files);
+           << listing.files.size() << "files and" << listing.folders.size()
+           << "folders";
+  emit directoryDownloaded(relativePath, listing.files);
+  emit directoryListingDownloaded(relativePath, listing.files, listing.folders);
   reply->deleteLater();
 }
 

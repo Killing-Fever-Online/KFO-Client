@@ -1,11 +1,36 @@
 #ifndef EVIDENCEIMAGEUTILS_H
 #define EVIDENCEIMAGEUTILS_H
 
+#include <QDir>
 #include <QFileInfo>
 #include <QSet>
 #include <QStringList>
 
 namespace EvidenceImageUtils {
+
+inline bool isEvidenceListing(const QString &listingPath)
+{
+  const QString cleaned = QDir::cleanPath(listingPath);
+  return cleaned.compare(QStringLiteral("evidence"), Qt::CaseInsensitive) == 0
+      || cleaned.startsWith(QStringLiteral("evidence/"), Qt::CaseInsensitive);
+}
+
+inline QString evidenceSubdirectory(const QString &listingPath)
+{
+  const QString cleaned = QDir::cleanPath(listingPath);
+  if (!isEvidenceListing(cleaned)
+      || cleaned.compare(QStringLiteral("evidence"), Qt::CaseInsensitive) == 0)
+  {
+    return {};
+  }
+  return cleaned.mid(QStringLiteral("evidence/").size());
+}
+
+inline QString qualifiedName(const QString &directory, const QString &filename)
+{
+  return directory.isEmpty() ? filename
+                             : directory + QLatin1Char('/') + filename;
+}
 
 inline bool isImageFile(const QString &filename)
 {

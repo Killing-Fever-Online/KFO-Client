@@ -6,8 +6,11 @@
 #include "mount_manager.h"
 #include "webcache.h"
 
+#include <QAction>
+#include <QCheckBox>
 #include <QDialogButtonBox>
 #include <QDir>
+#include <QDirIterator>
 #include <QFileDialog>
 #include <QHideEvent>
 #include <QHBoxLayout>
@@ -15,13 +18,16 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QMenu>
 #include <QMessageBox>
+#include <QPalette>
 #include <QPushButton>
 #include <QShowEvent>
 #include <QSizePolicy>
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <utility>
 
 AOEvidencePicker::AOEvidencePicker(AOApplication *p_ao_app, QWidget *parent)
     : QDialog(parent), ao_app(p_ao_app)
@@ -39,6 +45,18 @@ AOEvidencePicker::AOEvidencePicker(AOApplication *p_ao_app, QWidget *parent)
   m_search->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
   layout->addWidget(m_search);
 
+  auto *sourceLayout = new QHBoxLayout;
+  m_local_filter = new QCheckBox(tr("Local"), this);
+  m_local_filter->setChecked(true);
+  m_local_filter->setToolTip(tr("Show images from base and mounted folders"));
+  m_web_filter = new QCheckBox(tr("Web"), this);
+  m_web_filter->setChecked(true);
+  m_web_filter->setToolTip(tr("Show images from the ASS asset host"));
+  sourceLayout->addWidget(m_local_filter);
+  sourceLayout->addWidget(m_web_filter);
+  sourceLayout->addStretch(1);
+  layout->addLayout(sourceLayout);
+
   m_list = new QListWidget(this);
   m_list->setViewMode(QListWidget::IconMode);
   m_list->setMovement(QListView::Static);
@@ -50,6 +68,7 @@ AOEvidencePicker::AOEvidencePicker(AOApplication *p_ao_app, QWidget *parent)
   m_list->setUniformItemSizes(true);
   m_list->setWordWrap(true);
   m_list->setTextElideMode(Qt::ElideMiddle);
+  m_list->setContextMenuPolicy(Qt::CustomContextMenu);
   layout->addWidget(m_list, 1);
 
   m_status = new QLabel(this);
@@ -79,6 +98,12 @@ AOEvidencePicker::AOEvidencePicker(AOApplication *p_ao_app, QWidget *parent)
   layout->addLayout(bottomLayout);
 
   connect(m_search, &QLineEdit::textChanged, this, &AOEvidencePicker::filterFiles);
+  connect(m_local_filter, &QCheckBox::toggled,
+          this, &AOEvidencePicker::rebuildFileList);
+  connect(m_web_filter, &QCheckBox::toggled,
+          this, &AOEvidencePicker::rebuildFileList);
+  connect(m_list, &QListWidget::customContextMenuRequested,
+          this, &AOEvidencePicker::showEvidenceContextMenu);
   connect(m_list, &QListWidget::itemSelectionChanged,
           this, &AOEvidencePicker::updateOkButton);
   connect(m_list, &QListWidget::itemDoubleClicked, this,
@@ -106,7 +131,7 @@ AOEvidencePicker::AOEvidencePicker(AOApplication *p_ao_app, QWidget *parent)
           this, &AOEvidencePicker::acceptSelection);
   connect(m_buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
 
-  connect(ao_app->webcache(), &WebCache::directoryDownloaded,
+  connect(ao_app->webcache(), &WebCache::directoryListingDownloaded,
           this, &AOEvidencePicker::onDirectoryDownloaded);
   connect(ao_app->webcache(), &WebCache::directoryDownloadFailed,
           this, &AOEvidencePicker::onDirectoryFailed);
@@ -129,6 +154,19 @@ void AOEvidencePicker::showEvent(QShowEvent *event)
   m_search->setStyleSheet(QStringLiteral(
       "QLineEdit { background-color: #ffffff; color: #000000; "
       "border: 1px solid #808080; padding: 4px; }"));
+  QPalette searchPalette = m_search->palette();
+  searchPalette.setColor(QPalette::PlaceholderText, QColor(80, 80, 80));
+  m_search->setPalette(searchPalette);
+  m_list->setStyleSheet(QStringLiteral(
+      "QListWidget { background-color: #202020; color: #ffffff; "
+      "border: 1px solid #808080; }"
+      "QListWidget::item { color: #ffffff; }"
+      "QListWidget::item:selected { background-color: #505050; color: #ffffff; }"));
+  const QString labelColor = palette().color(QPalette::WindowText).name();
+  m_status->setStyleSheet(QStringLiteral("QLabel { color: %1; }").arg(labelColor));
+  m_page_label->setStyleSheet(QStringLiteral("QLabel { color: %1; }").arg(labelColor));
+  m_local_filter->setStyleSheet(QStringLiteral("QCheckBox { color: %1; }").arg(labelColor));
+  m_web_filter->setStyleSheet(QStringLiteral("QCheckBox { color: %1; }").arg(labelColor));
   m_search->setFocus(Qt::OtherFocusReason);
   pumpThumbnailQueue();
 }
@@ -172,6 +210,10 @@ void AOEvidencePicker::resetRemoteDirectory()
   m_directory_requested = false;
   m_directory_loaded = false;
   m_directory_failed = false;
+  m_directory_queue.clear();
+  m_directory_seen.clear();
+  m_active_directory.clear();
+  m_directory_requests = 0;
   m_thumbnail_queue.clear();
   m_queued_thumbnails.clear();
   m_visible_files.clear();
@@ -182,6 +224,7 @@ void AOEvidencePicker::resetRemoteDirectory()
 void AOEvidencePicker::reloadLocalFiles()
 {
   m_local_files.clear();
+  m_local_file_keys.clear();
   QStringList bases = ao_app->mounts()->resolvedMountPaths();
   bases.prepend(get_base_path());
   std::reverse(bases.begin(), bases.end());
@@ -190,25 +233,48 @@ void AOEvidencePicker::reloadLocalFiles()
   for (const QString &base : bases)
   {
     const QDir directory(QDir(base).absoluteFilePath(QStringLiteral("evidence")));
-    const QStringList entries = directory.entryList(QDir::Files, QDir::Name);
-    for (const QString &filename : entries)
+    QStringList baseFiles;
+    QDirIterator iterator(directory.absolutePath(),
+                          QDir::Files | QDir::Readable,
+                          QDirIterator::Subdirectories);
+    while (iterator.hasNext())
     {
-      const QString key = filename.toLower();
-      if (!EvidenceImageUtils::isImageFile(filename) || seen.contains(key))
+      const QString absolutePath = iterator.next();
+      QString relativePath = directory.relativeFilePath(absolutePath);
+      relativePath.replace('\\', '/');
+      if (EvidenceImageUtils::isImageFile(relativePath))
+      {
+        baseFiles.append(relativePath);
+      }
+    }
+    std::sort(baseFiles.begin(), baseFiles.end(),
+              [](const QString &left, const QString &right) {
+                const int comparison = left.compare(right, Qt::CaseInsensitive);
+                return comparison == 0 ? left < right : comparison < 0;
+              });
+    for (const QString &relativePath : std::as_const(baseFiles))
+    {
+      const QString key = relativePath.toLower();
+      if (seen.contains(key))
       {
         continue;
       }
       seen.insert(key);
-      m_local_files.append(filename);
+      m_local_files.append(relativePath);
+      m_local_file_keys.insert(key);
     }
   }
 }
 
 void AOEvidencePicker::rebuildFileList()
 {
-  const QStringList remote_files =
-      ao_app->webcache()->remoteAssetsActive() ? m_remote_files : QStringList{};
-  m_files = EvidenceImageUtils::mergeFiles(m_local_files, remote_files);
+  const QStringList localFiles =
+      m_local_filter->isChecked() ? m_local_files : QStringList{};
+  const QStringList remoteFiles =
+      m_web_filter->isChecked() && ao_app->webcache()->remoteAssetsActive()
+          ? m_remote_files
+          : QStringList{};
+  m_files = EvidenceImageUtils::mergeFiles(localFiles, remoteFiles);
   filterFiles();
 }
 
@@ -226,63 +292,129 @@ void AOEvidencePicker::requestRemoteDirectory()
   {
     return;
   }
-  m_directory_requested = true;
+  m_remote_files.clear();
+  m_directory_queue.clear();
+  m_directory_seen.clear();
+  m_active_directory.clear();
+  m_directory_requests = 0;
+  m_directory_loaded = false;
   m_directory_failed = false;
+  m_directory_requested = true;
+  queueDirectory(QStringLiteral("evidence"));
+  pumpDirectoryQueue();
   updateStatus();
-  // Evidence directories are large; custom shout directories retain the default cap.
-  if (!ao_app->webcache()->requestDirectory(QStringLiteral("evidence"), 0))
-  {
-    m_directory_requested = false;
-    m_directory_failed = true;
-    updateStatus();
-  }
 }
 
-void AOEvidencePicker::onDirectoryDownloaded(const QString &relativePath,
-                                              const QStringList &files)
+void AOEvidencePicker::queueDirectory(const QString &path)
 {
-  if (QDir::cleanPath(relativePath).toLower() != QStringLiteral("evidence"))
+  const QString key = QDir::cleanPath(path).toLower();
+  if (key.isEmpty() || m_directory_seen.contains(key))
   {
     return;
   }
+  m_directory_seen.insert(key);
+  m_directory_queue.append(key);
+}
 
-  m_remote_files.clear();
+void AOEvidencePicker::pumpDirectoryQueue()
+{
+  if (!m_directory_requested || !m_active_directory.isEmpty())
+  {
+    return;
+  }
+  if (m_directory_queue.isEmpty())
+  {
+    finishDirectoryIfReady();
+    return;
+  }
+  if (m_directory_requests >= maxDirectoryRequests)
+  {
+    qWarning() << "Evidence directory request limit reached";
+    m_directory_queue.clear();
+    finishDirectoryIfReady();
+    return;
+  }
+
+  const QString path = m_directory_queue.takeFirst();
+  m_active_directory = path;
+  ++m_directory_requests;
+  if (!ao_app->webcache()->requestDirectory(path, 0))
+  {
+    onDirectoryFailed(path);
+  }
+}
+
+void AOEvidencePicker::finishDirectoryIfReady()
+{
+  if (!m_directory_requested || !m_active_directory.isEmpty()
+      || !m_directory_queue.isEmpty())
+  {
+    return;
+  }
+  m_directory_requested = false;
+  m_directory_loaded = !m_directory_failed;
+  if (isVisible())
+  {
+    rebuildFileList();
+  }
+  updateStatus();
+}
+
+void AOEvidencePicker::onDirectoryDownloaded(const QString &relativePath,
+                                              const QStringList &files,
+                                              const QStringList &folders)
+{
+  const QString key = QDir::cleanPath(relativePath).toLower();
+  if (key != m_active_directory || !EvidenceImageUtils::isEvidenceListing(key))
+  {
+    return;
+  }
+  m_active_directory.clear();
+
+  const QString subdirectory = EvidenceImageUtils::evidenceSubdirectory(key);
   for (const QString &filename : files)
   {
     if (EvidenceImageUtils::isImageFile(filename))
     {
-      m_remote_files.append(filename);
+      m_remote_files.append(
+          EvidenceImageUtils::qualifiedName(subdirectory, filename));
     }
   }
-  m_directory_requested = false;
-  m_directory_loaded = true;
-  m_directory_failed = false;
-  if (isVisible())
+  for (const QString &folder : folders)
   {
-    rebuildFileList();
+    const QString child = EvidenceImageUtils::qualifiedName(key, folder);
+    if (child.count('/') <= maxDirectoryDepth)
+    {
+      queueDirectory(child);
+    }
   }
-  updateStatus();
+  pumpDirectoryQueue();
 }
 
 void AOEvidencePicker::onDirectoryFailed(const QString &relativePath)
 {
-  if (QDir::cleanPath(relativePath).toLower() != QStringLiteral("evidence"))
+  const QString key = QDir::cleanPath(relativePath).toLower();
+  if (key != m_active_directory)
   {
     return;
   }
-  m_directory_requested = false;
-  m_directory_loaded = false;
-  m_directory_failed = true;
-  m_remote_files.clear();
-  if (isVisible())
+  m_active_directory.clear();
+  if (key.compare(QStringLiteral("evidence"), Qt::CaseInsensitive) == 0)
   {
-    rebuildFileList();
+    m_directory_failed = true;
+    m_remote_files.clear();
+    m_directory_queue.clear();
   }
-  updateStatus();
+  else
+  {
+    qWarning() << "Evidence subdirectory failed:" << key;
+  }
+  pumpDirectoryQueue();
 }
 
 void AOEvidencePicker::onExtensionsChanged()
 {
+  m_thumbnail_cache.clear();
   resetRemoteDirectory();
   if (isVisible())
   {
@@ -294,7 +426,12 @@ void AOEvidencePicker::onExtensionsChanged()
 void AOEvidencePicker::updateStatus()
 {
   const bool remote_active = ao_app->webcache()->remoteAssetsActive();
-  if (!remote_active)
+  m_web_filter->setEnabled(remote_active);
+  if (!m_local_filter->isChecked() && !m_web_filter->isChecked())
+  {
+    m_status->setText(tr("Select Local or Web to show evidence images."));
+  }
+  else if (!remote_active)
   {
     m_status->setText(tr("Local evidence only."));
   }
@@ -336,15 +473,24 @@ void AOEvidencePicker::rebuildPage()
     const QString &filename = m_filtered_files.at(i);
     auto *item = new QListWidgetItem(filename);
     item->setData(Qt::UserRole, filename);
-    item->setToolTip(filename);
+    item->setToolTip(filename +
+                     (m_local_filter->isChecked() && m_local_file_keys.contains(filename.toLower())
+                          ? tr("\nLocal file")
+                          : tr("\nWeb file")));
     item->setTextAlignment(Qt::AlignHCenter | Qt::AlignTop);
     m_list->addItem(item);
 
     const QString key = relativePath(filename);
     m_visible_files.insert(key);
+    const auto cached = m_thumbnail_cache.constFind(key);
+    if (cached != m_thumbnail_cache.constEnd())
+    {
+      applyThumbnail(filename, cached.value());
+      continue;
+    }
+
     const QString image_path =
         ao_app->get_real_path(ao_app->get_evidence_path(filename));
-
     if (!image_path.isEmpty())
     {
       setThumbnail(filename, image_path);
@@ -365,6 +511,7 @@ void AOEvidencePicker::rebuildPage()
     item->setFlags(Qt::NoItemFlags);
     m_list->addItem(item);
   }
+  m_list->scrollToTop();
   updatePageControls();
   updateOkButton();
   pumpThumbnailQueue();
@@ -400,6 +547,12 @@ void AOEvidencePicker::pumpThumbnailQueue()
     m_queued_thumbnails.remove(key);
     if (!m_visible_files.contains(key) || m_failed_thumbnails.contains(key))
     {
+      continue;
+    }
+    const auto cached = m_thumbnail_cache.constFind(key);
+    if (cached != m_thumbnail_cache.constEnd())
+    {
+      applyThumbnail(filename, cached.value());
       continue;
     }
 
@@ -445,17 +598,15 @@ void AOEvidencePicker::onFileDownloaded(const QString &relativePath)
   const QString filename = it.value();
   m_active_thumbnails.erase(it);
 
-  if (m_visible_files.contains(relativePath))
+  const QString image_path = ao_app->get_real_path(VPath(relativePath));
+  if (!image_path.isEmpty())
   {
-    const QString image_path = ao_app->get_real_path(VPath(relativePath));
-    if (!image_path.isEmpty())
-    {
-      setThumbnail(filename, image_path);
-    }
-    else
-    {
-      markUnavailable(filename);
-    }
+    // Cache the icon even when its original page is no longer visible.
+    setThumbnail(filename, image_path);
+  }
+  else if (m_visible_files.contains(relativePath))
+  {
+    markUnavailable(filename);
   }
   pumpThumbnailQueue();
 }
@@ -470,6 +621,7 @@ void AOEvidencePicker::onFileFailed(const QString &relativePath)
   const QString filename = it.value();
   m_active_thumbnails.erase(it);
   m_failed_thumbnails.insert(relativePath);
+  m_thumbnail_cache.remove(relativePath);
   if (m_visible_files.contains(relativePath))
   {
     markUnavailable(filename);
@@ -494,6 +646,7 @@ void AOEvidencePicker::setThumbnail(const QString &filename, const QString &path
   if (image.isNull())
   {
     m_failed_thumbnails.insert(relativePath(filename));
+    m_thumbnail_cache.remove(relativePath(filename));
     markUnavailable(filename);
     return;
   }
@@ -505,12 +658,25 @@ void AOEvidencePicker::setThumbnail(const QString &filename, const QString &path
                            Qt::SmoothTransformation);
   }
 
+  const QIcon icon(pixmap);
+  const QString key = relativePath(filename);
+  m_thumbnail_cache.insert(key, icon);
+  if (m_thumbnail_cache.size() > maxThumbnailCache)
+  {
+    m_thumbnail_cache.erase(m_thumbnail_cache.begin());
+  }
+  applyThumbnail(filename, icon);
+}
+
+void AOEvidencePicker::applyThumbnail(const QString &filename, const QIcon &icon)
+{
+  m_failed_thumbnails.remove(relativePath(filename));
   for (int i = 0; i < m_list->count(); ++i)
   {
     QListWidgetItem *item = m_list->item(i);
     if (item->data(Qt::UserRole).toString() == filename)
     {
-      item->setIcon(QIcon(pixmap));
+      item->setIcon(icon);
       item->setText(filename);
       item->setData(Qt::UserRole + 1, true);
     }
@@ -538,6 +704,27 @@ QString AOEvidencePicker::relativePath(const QString &filename) const
 }
 
 
+void AOEvidencePicker::showEvidenceContextMenu(const QPoint &pos)
+{
+  QListWidgetItem *item = m_list->itemAt(pos);
+  if (item == nullptr || !m_local_filter->isChecked())
+  {
+    return;
+  }
+  const QString filename = item->data(Qt::UserRole).toString();
+  const QString absolutePath = ao_app->get_local_evidence_path(filename);
+  if (absolutePath.isEmpty())
+  {
+    return;
+  }
+
+  QMenu menu(this);
+  QAction *openAction = menu.addAction(tr("Open file location"));
+  connect(openAction, &QAction::triggered, this,
+          [absolutePath]() { openFileLocation(absolutePath); });
+  menu.exec(m_list->viewport()->mapToGlobal(pos));
+}
+
 void AOEvidencePicker::browseLocal()
 {
   QFileDialog dialog(this);
@@ -563,7 +750,8 @@ void AOEvidencePicker::browseLocal()
   {
     const QDir evidence_directory(
         QDir(base).absoluteFilePath(QStringLiteral("evidence")));
-    const QString relative = evidence_directory.relativeFilePath(selected_path);
+    QString relative = evidence_directory.relativeFilePath(selected_path);
+    relative.replace('\\', '/');
     if (relative.isEmpty() || relative == QStringLiteral("..") ||
         relative.startsWith(QStringLiteral("../")) ||
         QDir::isAbsolutePath(relative))
