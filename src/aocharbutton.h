@@ -3,8 +3,12 @@
 
 #include "aoapplication.h"
 #include "aoimage.h"
+#include "spriteanimation.h"
 
 #include <QFile>
+#include <QFutureWatcher>
+#include <QPointer>
+#include <QPixmap>
 #include <QPushButton>
 #include <QEnterEvent>
 #include <QString>
@@ -42,9 +46,16 @@ private:
   AOImage *ui_selector;
 
   QString download_path;
+  QPointer<QFutureWatcher<SpriteAnimation>> m_icon_watcher;
+  quint64 m_icon_generation = 0;
+  QString m_loading_path;
+  QSize m_loading_size;
 
   void set_webpath(const QString &relativePath);
   void set_image_path(const QString &image_path);
+  void finish_icon_load(QFutureWatcher<SpriteAnimation> *watcher,
+                        quint64 generation, const QString &cacheKey);
+  void apply_icon(const QPixmap &pixmap);
 
 protected:
 #if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)

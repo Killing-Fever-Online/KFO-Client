@@ -4,6 +4,7 @@
 #include "webcache.h"
 
 #include <QActionGroup>
+#include <QtConcurrent/QtConcurrentRun>
 
 Courtroom::Courtroom(AOApplication *p_ao_app) : QMainWindow()
 {

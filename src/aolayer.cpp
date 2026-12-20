@@ -8,6 +8,7 @@
 
 #include <QDir>
 #include <QFileInfo>
+#include <QtConcurrent/QtConcurrentRun>
 
 static QThreadPool *thread_pool;
 
@@ -97,32 +98,19 @@ QString AOLayer::find_image(QStringList p_list)
   return image_path;
 }
 
-QPixmap AOLayer::get_pixmap(QImage image)
+QPixmap AOLayer::get_pixmap(const QImage &image) const
 {
-  QPixmap f_pixmap;
-  if (m_flipped)
-    f_pixmap = QPixmap::fromImage(image.mirrored(true, false));
-  else
-    f_pixmap = QPixmap::fromImage(image);
-  //    auto aspect_ratio = Qt::KeepAspectRatio;
-  if (!f_pixmap.isNull()) {
-    if (f_pixmap.height() > f_h) // We are downscaling, use anti-aliasing.
-      transform_mode = Qt::SmoothTransformation;
-    if (stretch)
-      f_pixmap = f_pixmap.scaled(f_w, f_h);
-    else
-      f_pixmap = f_pixmap.scaledToHeight(f_h, transform_mode);
-  }
-  return f_pixmap;
+  return QPixmap::fromImage(image);
 }
 
-void AOLayer::set_frame(QPixmap f_pixmap)
+void AOLayer::set_frame(const QImage &image)
 {
-  this->setPixmap(f_pixmap);
-  this->center_pixmap(f_pixmap);
+  const QPixmap pixmap = get_pixmap(image);
+  this->setPixmap(pixmap);
+  this->center_pixmap();
 }
 
-void AOLayer::center_pixmap(QPixmap f_pixmap) {
+void AOLayer::center_pixmap() {
   this->setAlignment(Qt::AlignHCenter | Qt::AlignBottom);
 
   QLabel::move(x, y);
@@ -161,7 +149,7 @@ void AOLayer::move_and_center(int ax, int ay)
   if (movie_frames.isEmpty()) // safeguard
     QLabel::move(x,y);
   else
-    center_pixmap(movie_frames[0]); // just use the first frame since dimensions are all that matter
+    center_pixmap();
 }
 
 bool BackgroundLayer::ensure_positions_ini(const QString &p_position, bool p_desk)
@@ -728,11 +716,15 @@ void CharLayer::start_playback(QString p_image)
 {
   movie_effects.clear();
   AOLayer::start_playback(p_image);
+  play();
+}
+
+void CharLayer::on_animation_ready()
+{
   if (network_strings.size() > 0) // our FX overwritten by networked ones
     load_network_effects();
   else // Use default ini FX
     load_effects();
-  play();
 }
 
 void AOLayer::request_animation_metadata(const QString &relativePath)
@@ -784,24 +776,23 @@ void AOLayer::start_playback(QString p_image)
     }
   }
 
-  if (frame_loader.isRunning())
-    exit_loop = true; // tell the loader to stop, we have a new image to load
-
-  QMutexLocker locker(&mutex);
   this->show();
-
+  m_show_when_ready = true;
   if (!Options::getInstance().continuousPlaybackEnabled()) {
     continuous = false;
     force_continuous = true;
   }
 
-  if (((last_path == p_image) && (!force_continuous)) || p_image.isEmpty())
+  if ((last_path == p_image && !force_continuous) || p_image.isEmpty()) {
     return;
+  }
 
 #ifdef DEBUG_MOVIE
   actual_time.restart();
 #endif
-  this->clear();
+  ++m_playback_generation;
+  m_loading = true;
+  m_play_when_ready = false;
   this->freeze();
   movie_frames.clear();
   movie_delays.clear();
@@ -814,63 +805,103 @@ void AOLayer::start_playback(QString p_image)
   if (stretch_override != "")
     stretch = stretch_override.startsWith("true");
 
-#ifdef DEBUG_MOVIE
-  qDebug() << "[AOLayer::start_playback] Stretch:" << stretch << "Filename:" << p_image;
-#endif
-  m_reader.setFileName(p_image);
-  if (!m_reader.canRead()) {
-#ifdef DEBUG_MOVIE
-    qDebug() << "[AOLayer::start_playback] Warning! Can't read image:" << p_image;
-#endif
-      this->kill();
-      return;
+  m_load_continuous = continuous;
+  m_load_frame = frame;
+  last_path = p_image;
+
+  SpriteAnimationRequest request;
+  request.filePath = p_image;
+  request.width = f_w;
+  request.height = f_h;
+  request.stretch = stretch;
+  request.flipped = m_flipped;
+  request.transformationMode = transform_mode;
+
+  auto *watcher = new QFutureWatcher<SpriteAnimation>(this);
+  m_frame_watcher = watcher;
+  const quint64 generation = m_playback_generation;
+  connect(watcher, &QFutureWatcher<SpriteAnimation>::finished, this,
+          [this, watcher, generation] {
+            finish_frame_load(watcher, generation);
+          });
+  watcher->setFuture(QtConcurrent::run(thread_pool, &loadSpriteAnimation, request));
+}
+
+void AOLayer::finish_frame_load(QFutureWatcher<SpriteAnimation> *watcher,
+                                quint64 generation)
+{
+  if (generation != m_playback_generation || watcher != m_frame_watcher) {
+    watcher->deleteLater();
+    return;
   }
+
+  m_frame_watcher = nullptr;
+  m_loading = false;
+  const SpriteAnimation animation = watcher->result();
+  watcher->deleteLater();
+  if (!animation.isValid()) {
+    qWarning() << "AOLayer: Unable to load" << last_path
+               << animation.errorString;
+    kill();
+    return;
+  }
+
+  movie_frames = animation.frames;
+  movie_delays = animation.delays;
   last_max_frames = max_frames;
-  max_frames = m_reader.imageCount();
-  // 0 frames means non-animated image. This changed since qt5 for webp's.
-  // manually set it to 1 so nothing breaks.
-  if (max_frames == 0)
-    max_frames = 1;
-  if (m_reader.loopCount() == 0 && max_frames > 1)
+  max_frames = movie_frames.size();
+  if (animation.loopCount == 0 && max_frames > 1) {
     play_once = true;
-  if (!continuous
-          || ((continuous) && (max_frames != last_max_frames))
-          || max_frames == 0
-          || frame >= max_frames) {
+  }
+
+  continuous = m_load_continuous;
+  if (!continuous || max_frames != last_max_frames || m_load_frame < 0
+      || m_load_frame >= max_frames) {
     frame = 0;
     continuous = false;
   }
-  #if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
-  frame_loader = QtConcurrent::run(thread_pool, this, &AOLayer::populate_vectors);
-  #else
-  frame_loader = QtConcurrent::run(thread_pool, &AOLayer::populate_vectors, this);
-  #endif
-#ifdef DEBUG_MOVIE
-  qDebug() << "[AOLayer::start_playback] loading frames:" << frame << "/" << max_frames;
-#endif
-  last_path = p_image;
-  while (movie_frames.size() <= frame) // if we haven't loaded the frame we need yet
-    frameAdded.wait(&mutex); // wait for the frame loader to add another frame, then check again
-  this->set_frame(movie_frames[frame]);
-
-  if (max_frames <= 1) {
-    duration = static_duration;
-#ifdef DEBUG_MOVIE
-    qDebug() << "[AOLayer::start_playback] max_frames is <= 1, using static duration";
-#endif
+  else {
+    frame = m_load_frame;
   }
-  if (duration > 0 && cull_image == true)
-    shfx_timer->start(duration);
-#ifdef DEBUG_MOVIE
-  qDebug() << "[AOLayer::start_playback] Max frames:" << max_frames << "Setting image to " << p_image
-           << "Time taken to process image:" << actual_time.elapsed();
 
+  on_animation_ready();
+  if (m_show_when_ready) {
+    this->show();
+    set_frame(movie_frames.at(frame));
+    if (max_frames <= 1) {
+      duration = static_duration;
+    }
+    if (duration > 0 && cull_image) {
+      shfx_timer->start(duration);
+    }
+  }
+
+  if (m_play_when_ready && m_show_when_ready) {
+    m_play_when_ready = false;
+    play();
+  }
+  else if (!m_show_when_ready) {
+    m_play_when_ready = false;
+  }
+
+#ifdef DEBUG_MOVIE
+  qDebug() << "[AOLayer::start_playback] Max frames:" << max_frames
+           << "Setting image to" << last_path
+           << "Time taken to process image:" << actual_time.elapsed();
   actual_time.restart();
 #endif
 }
 
+void AOLayer::on_animation_ready()
+{
+}
+
 void CharLayer::play()
 {
+  if (isLoading()) {
+    AOLayer::play();
+    return;
+  }
   if (max_frames <= 1) {
     if (play_once) {
       preanim_timer->start(qMax(0, duration));
@@ -883,6 +914,10 @@ void CharLayer::play()
 
 void AOLayer::play()
 {
+  if (m_loading) {
+    m_play_when_ready = true;
+    return;
+  }
   if (max_frames <= 1) {
     if (play_once) {
       if (duration > 0)
@@ -894,8 +929,9 @@ void AOLayer::play()
       this->freeze();
   }
   else {
-    while (movie_delays.size() <= frame) {
-        frameAdded.wait(&mutex);
+    if (frame < 0 || frame >= movie_delays.size()) {
+      freeze();
+      return;
     }
     ticker->start(this->get_frame_delay(movie_delays[frame]));
   }
@@ -988,8 +1024,8 @@ void CharLayer::load_network_effects()
 
 void CharLayer::play_frame_effect(int p_frame)
 {
-  if (p_frame >= movie_effects.size()) {
-    qWarning() << "Attempted to play a frame effect bigger than the size of movie_effects";
+  if (p_frame < 0 || p_frame >= movie_effects.size()) {
+    qWarning() << "Attempted to play a frame effect outside movie_effects";
     return;
   }
   if (p_frame < max_frames) {
@@ -1023,6 +1059,8 @@ void AOLayer::stop()
 {
   // for all intents and purposes, stopping is the same as hiding. at no point
   // do we want a frozen gif to display
+  m_play_when_ready = false;
+  m_show_when_ready = false;
   this->freeze();
   this->hide();
   shfx_timer->stop();
@@ -1038,6 +1076,9 @@ void AOLayer::freeze()
 void AOLayer::kill()
 {
   // used for when we want to ensure a file is loaded anew
+  ++m_playback_generation;
+  m_loading = false;
+  m_frame_watcher = nullptr;
   this->stop();
   this->clear();
   movie_frames.clear();
@@ -1050,11 +1091,18 @@ void AOLayer::kill()
 void CharLayer::movie_ticker()
 {
   AOLayer::movie_ticker();
-  play_frame_effect(frame);
+  if (frame >= 0 && frame < movie_effects.size()) {
+    play_frame_effect(frame);
+  }
 }
 
 void AOLayer::movie_ticker()
 {
+  if (max_frames <= 0 || movie_frames.isEmpty()) {
+    freeze();
+    return;
+  }
+
   ++frame;
   if (frame >= max_frames) {
     if (play_once) {
@@ -1068,51 +1116,17 @@ void AOLayer::movie_ticker()
     else
       frame = 0;
   }
-  {
-    QMutexLocker locker(&mutex);
-    while (frame >= movie_frames.size() && frame < max_frames) // oops! our frame isn't ready yet
-      frameAdded.wait(&mutex); // wait for a new frame to be added, then check again
+  if (frame >= movie_frames.size() || frame >= movie_delays.size()) {
+    freeze();
+    return;
   }
 #ifdef DEBUG_MOVIE
   qDebug() << "[AOLayer::movie_ticker] Frame:" << frame << "Delay:" << movie_delays[frame]
            << "Actual time taken from last frame:" << actual_time.restart()
-           << "Animation name:" << m_reader.fileName();
+           << "Animation name:" << last_path;
 #endif
-  this->set_frame(movie_frames[frame]);
-  ticker->setInterval(this->get_frame_delay(movie_delays[frame]));
-}
-
-void AOLayer::populate_vectors() {
-  if (max_frames == 0)
-  {
-#ifdef DEBUG_MOVIE
-    qDebug() << "[AOLayer::populate_vectors] WARNING: 0 frame animation passed. Exiting loop";
-#endif
-    return;
-  }
-#ifdef DEBUG_MOVIE
-  qDebug() << "[AOLayer::populate_vectors] Started thread";
-#endif
-  while (!exit_loop && movie_frames.size() < max_frames) {
-    load_next_frame();
-#ifdef DEBUG_MOVIE
-    qDebug() << "[AOLayer::populate_vectors] Loaded frame" << movie_frames.size();
-#endif
-  }
-#ifdef DEBUG_MOVIE
-  if (exit_loop)
-    qDebug() << "[AOLayer::populate_vectors] Exit requested";
-#endif
-  exit_loop = false;
-}
-
-void AOLayer::load_next_frame() {
-  {
-    QMutexLocker locker(&mutex);
-    movie_frames.append(this->get_pixmap(m_reader.read()));
-    movie_delays.append(m_reader.nextImageDelay());
-  }
-  frameAdded.wakeAll();
+  this->set_frame(movie_frames.at(frame));
+  ticker->setInterval(this->get_frame_delay(movie_delays.at(frame)));
 }
 
 void CharLayer::preanim_done()
@@ -1141,10 +1155,9 @@ void AOLayer::shfx_timer_done()
 }
 
 void AOLayer::invert() {
-  const QPixmap pixmap = this->pixmap();
-  QImage *image = new QImage(pixmap.toImage());
-  image->invertPixels(QImage::InvertRgb);
-  this->setPixmap(QPixmap::fromImage(*image));
+  QImage image = this->pixmap().toImage();
+  image.invertPixels(QImage::InvertRgb);
+  this->setPixmap(QPixmap::fromImage(image));
 }
 
 void AOLayer::on_url_downloaded(const QString &relativePath)

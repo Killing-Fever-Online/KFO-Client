@@ -2,26 +2,18 @@
 
 #include "webcache.h"
 
+#include <QFileInfo>
 #include <QPixmap>
 #include <QPixmapCache>
+#include <QtConcurrent/QtConcurrentRun>
 
 namespace {
-QPixmap char_icon_pixmap(const QString &path, const QSize &size)
+QString char_icon_cache_key(const QString &path, const QSize &size)
 {
-  const QString key = path + QLatin1Char('#') + QString::number(size.width()) +
-                      QLatin1Char('x') + QString::number(size.height());
-
-  QPixmap pixmap;
-  if (QPixmapCache::find(key, &pixmap))
-    return pixmap;
-
-  const QPixmap source(path);
-  if (source.isNull())
-    return QPixmap();
-
-  pixmap = source.scaled(size, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
-  QPixmapCache::insert(key, pixmap);
-  return pixmap;
+  return path + QLatin1Char('#') + QString::number(size.width()) +
+         QLatin1Char('x') + QString::number(size.height()) +
+         QLatin1Char('#') +
+         QString::number(QFileInfo(path).lastModified().toMSecsSinceEpoch());
 }
 } // namespace
 
@@ -116,6 +108,10 @@ void AOCharButton::set_image(QString p_character)
     const QString lowerPath =
         ao_app->webcache()->requestAsset(AssetClass::CharIcon, char_path.toQString());
     if (!lowerPath.isEmpty()) {
+      ++m_icon_generation;
+      m_icon_watcher = nullptr;
+      m_loading_path.clear();
+      m_loading_size = QSize();
       download_path = lowerPath;
       return;
     }
@@ -137,9 +133,73 @@ void AOCharButton::set_webpath(const QString &relativePath)
 void AOCharButton::set_image_path(const QString &image_path)
 {
   download_path.clear();
-  const QPixmap pixmap = image_path.isEmpty()
-                             ? QPixmap()
-                             : char_icon_pixmap(image_path, ui_icon->size());
+  const QSize targetSize = ui_icon->size();
+  if (m_icon_watcher && m_loading_path == image_path
+      && m_loading_size == targetSize) {
+    return;
+  }
+
+  ++m_icon_generation;
+  m_icon_watcher = nullptr;
+  m_loading_path.clear();
+  m_loading_size = QSize();
+  if (image_path.isEmpty()) {
+    apply_icon(QPixmap());
+    return;
+  }
+
+  const QString cacheKey = char_icon_cache_key(image_path, targetSize);
+  QPixmap cached;
+  if (QPixmapCache::find(cacheKey, &cached)) {
+    apply_icon(cached);
+    return;
+  }
+
+  SpriteAnimationRequest request;
+  request.filePath = image_path;
+  request.width = targetSize.width();
+  request.height = targetSize.height();
+  request.stretch = true;
+  request.transformationMode = Qt::SmoothTransformation;
+
+  m_loading_path = image_path;
+  m_loading_size = targetSize;
+  auto *watcher = new QFutureWatcher<SpriteAnimation>(this);
+  m_icon_watcher = watcher;
+  const quint64 generation = m_icon_generation;
+  connect(watcher, &QFutureWatcher<SpriteAnimation>::finished, this,
+          [this, watcher, generation, cacheKey] {
+            finish_icon_load(watcher, generation, cacheKey);
+          });
+  watcher->setFuture(QtConcurrent::run(&loadSpriteAnimation, request));
+}
+
+void AOCharButton::finish_icon_load(QFutureWatcher<SpriteAnimation> *watcher,
+                                    quint64 generation, const QString &cacheKey)
+{
+  if (generation != m_icon_generation || watcher != m_icon_watcher) {
+    watcher->deleteLater();
+    return;
+  }
+
+  m_icon_watcher = nullptr;
+  m_loading_path.clear();
+  m_loading_size = QSize();
+  const SpriteAnimation animation = watcher->result();
+  watcher->deleteLater();
+  if (!animation.isValid()) {
+    qWarning() << "AOCharButton: Unable to load icon" << animation.errorString;
+    apply_icon(QPixmap());
+    return;
+  }
+
+  const QPixmap pixmap = QPixmap::fromImage(animation.frames.first());
+  QPixmapCache::insert(cacheKey, pixmap);
+  apply_icon(pixmap);
+}
+
+void AOCharButton::apply_icon(const QPixmap &pixmap)
+{
   if (!pixmap.isNull()) {
     ui_icon->setPixmap(pixmap);
     ui_icon->show();

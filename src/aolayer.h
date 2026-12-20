@@ -1,16 +1,16 @@
 #ifndef AOLAYER_H
 #define AOLAYER_H
 
+#include "spriteanimation.h"
+
 #include <QDebug>
 #include <QElapsedTimer>
-#include <QImageReader>
+#include <QFutureWatcher>
 #include <QLabel>
 #include <QTimer>
 #include <QBitmap>
-#include <QtConcurrent/QtConcurrentRun>
-#include <QMutex>
-#include <QWaitCondition>
 #include <QGraphicsEffect>
+#include <QPointer>
 #include <QPropertyAnimation>
 #include <QSet>
 
@@ -104,14 +104,13 @@ public:
 
 protected:
   AOApplication *ao_app;
-  QVector<QPixmap> movie_frames;
+  QVector<QImage> movie_frames;
   QVector<int> movie_delays;
 
   QTimer *preanim_timer;
   QTimer *shfx_timer;
   QTimer *ticker;
   QString last_path;
-  QImageReader m_reader;
 
   QElapsedTimer actual_time;
 
@@ -139,31 +138,30 @@ protected:
   QString m_pending_metadata_path;
 
   // Start playback of the movie (if animated).
-  void play();
+  virtual void play();
+  bool isLoading() const { return m_loading; }
 
   // Freeze the movie at the current frame.
   void freeze();
 
-  // Retreive a pixmap adjused for mirroring/aspect ratio shenanigans from a
-  // provided QImage
-  QPixmap get_pixmap(QImage image);
+  // Called after the current animation is decoded and before playback starts.
+  virtual void on_animation_ready();
 
-  // Set the movie's frame to provided pixmap
-  void set_frame(QPixmap f_pixmap);
-  // Center the QLabel in the viewport based on the dimensions of f_pixmap
-  void center_pixmap(QPixmap f_pixmap);
+  QPixmap get_pixmap(const QImage &image) const;
+  void set_frame(const QImage &image);
+  void center_pixmap();
 
 private:
-  // Populates the frame and delay vectors.
-  void populate_vectors();
-
-  // used in populate_vectors
-  void load_next_frame();
-  std::atomic_bool exit_loop { false }; //awful solution but i'm not fucking using QThread
-  QFuture<void> frame_loader;
+  void finish_frame_load(QFutureWatcher<SpriteAnimation> *watcher,
+                         quint64 generation);
+  QPointer<QFutureWatcher<SpriteAnimation>> m_frame_watcher;
+  quint64 m_playback_generation = 0;
+  bool m_loading = false;
+  bool m_play_when_ready = false;
+  bool m_show_when_ready = false;
+  bool m_load_continuous = false;
+  int m_load_frame = 0;
   QString m_pending_url;
-  QMutex mutex;
-  QWaitCondition frameAdded;
 
 signals:
   void done();
@@ -220,7 +218,7 @@ public:
                       bool p_reload_on_finish = true);
 
   void load_image(QString p_filename, QString p_charname, int p_duration, bool p_is_preanim);
-  void play(); // overloaded so we can play effects
+  void play() override; // overloaded so we can play effects
   void start_playback(QString p_image) override;
 
   // networked frame fx string
@@ -245,6 +243,8 @@ private:
   bool m_request_preanim = false;
   bool m_reload_on_finish = true;
   QSet<QString> m_pending_paths;
+
+  void on_animation_ready() override;
 
   // Initialize the frame-specific effects from the char.ini
   void load_effects();

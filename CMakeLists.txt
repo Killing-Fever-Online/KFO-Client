@@ -76,6 +76,9 @@ qt_add_executable(Attorney_Online
   src/widgets/moderator_dialog.h
   src/widgets/playerlistwidget.h
   src/webcache.h
+  src/webcacheworker.h
+  src/webcacheretry.h
+  src/spriteanimation.h
   src/assetformats.cpp
   src/aoapplication.cpp
   src/archive_drop_handler.cpp
@@ -133,6 +136,9 @@ qt_add_executable(Attorney_Online
   src/widgets/moderator_dialog.cpp
   src/widgets/playerlistwidget.cpp
   src/webcache.cpp
+  src/webcacheworker.cpp
+  src/webcacheretry.cpp
+  src/spriteanimation.cpp
   resources.qrc
 )
 

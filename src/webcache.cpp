@@ -4,14 +4,14 @@
 #include "directorylisting.h"
 #include "file_functions.h"
 #include "options.h"
+#include "webcacheretry.h"
 
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QDirIterator>
 #include <QFileInfo>
-#include <QNetworkReply>
-#include <QNetworkRequest>
-#include <QSaveFile>
+#include <QMetaObject>
+#include <QThread>
 #include <QTimer>
 #include <QUrl>
 
@@ -19,14 +19,7 @@
 
 namespace {
 constexpr quint64 independentGeneration = (std::numeric_limits<quint64>::max)();
-const auto localPathAttribute =
-    static_cast<QNetworkRequest::Attribute>(QNetworkRequest::User);
-const auto relativePathAttribute =
-    static_cast<QNetworkRequest::Attribute>(QNetworkRequest::User + 1);
-const auto generationAttribute =
-    static_cast<QNetworkRequest::Attribute>(QNetworkRequest::User + 2);
-const auto directoryLimitAttribute =
-    static_cast<QNetworkRequest::Attribute>(QNetworkRequest::User + 3);
+constexpr int transferTimeoutMs = 60000;
 
 QString withTrailingSlash(QString path)
 {
@@ -40,15 +33,42 @@ QString withTrailingSlash(QString path)
 WebCache::WebCache(AOApplication *parent)
     : QObject(parent)
     , ao_app(parent)
-    , m_network_manager(new QNetworkAccessManager(this))
-    , m_directory_manager(new QNetworkAccessManager(this))
-    , m_extensions_manager(new QNetworkAccessManager(this))
+    , m_network_thread(new QThread(this))
+    , m_directory_thread(new QThread(this))
+    , m_extensions_thread(new QThread(this))
+    , m_network_worker(new WebCacheWorker)
+    , m_directory_worker(new WebCacheWorker)
+    , m_extensions_worker(new WebCacheWorker)
 {
-  connect(m_network_manager, &QNetworkAccessManager::finished,
-          this, &WebCache::onDownloadFinished);
-  connect(m_directory_manager, &QNetworkAccessManager::finished,
-          this, &WebCache::onDirectoryFinished);
+  qRegisterMetaType<WebCacheResult>("WebCacheResult");
+  const auto setupWorker = [this](QThread *thread, WebCacheWorker *worker) {
+    worker->moveToThread(thread);
+    connect(thread, &QThread::finished, worker, &QObject::deleteLater);
+    connect(worker, &WebCacheWorker::finished,
+            this, &WebCache::onWorkerFinished);
+    thread->start();
+  };
+  setupWorker(m_network_thread, m_network_worker);
+  setupWorker(m_directory_thread, m_directory_worker);
+  setupWorker(m_extensions_thread, m_extensions_worker);
   qDebug() << "WebCache: Cache directory" << cacheDir();
+}
+
+WebCache::~WebCache()
+{
+  for (QThread *thread : {m_network_thread, m_directory_thread,
+                          m_extensions_thread}) {
+    thread->quit();
+    thread->wait();
+  }
+}
+
+void WebCache::dispatch(WebCacheWorker *worker,
+                        const WebCacheRequest &request)
+{
+  QMetaObject::invokeMethod(
+      worker, [worker, request] { worker->start(request); },
+      Qt::QueuedConnection);
 }
 
 QString WebCache::cacheDir() const
@@ -68,14 +88,33 @@ bool WebCache::remoteAssetsActive() const
 int WebCache::pendingDownloads(const QString &excludedPrefix) const
 {
   int count = 0;
-  for (const QString &path : m_pending_downloads)
-  {
-    if (excludedPrefix.isEmpty() || !path.startsWith(excludedPrefix))
-    {
+  for (auto it = m_pending_downloads.constBegin();
+       it != m_pending_downloads.constEnd(); ++it) {
+    if (excludedPrefix.isEmpty() || !it.key().startsWith(excludedPrefix)) {
       ++count;
     }
   }
   return count;
+}
+
+bool WebCache::isCoolingDown(const QString &relativePath) const
+{
+  const auto it = m_failed_downloads.constFind(relativePath);
+  return it != m_failed_downloads.constEnd()
+      && it.value() > QDateTime::currentDateTimeUtc();
+}
+
+void WebCache::expireFailures()
+{
+  const QDateTime now = QDateTime::currentDateTimeUtc();
+  for (auto it = m_failed_downloads.begin(); it != m_failed_downloads.end();) {
+    if (it.value() <= now) {
+      it = m_failed_downloads.erase(it);
+    }
+    else {
+      ++it;
+    }
+  }
 }
 
 QString WebCache::cacheSubdir() const
@@ -132,56 +171,78 @@ bool WebCache::fetchExtensions()
   }
   m_formats.beginFetch();
 
-  QNetworkRequest request{url};
-  request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
-                       QNetworkRequest::NoLessSafeRedirectPolicy);
-  request.setAttribute(generationAttribute, m_generation);
+  WebCacheRequest request;
+  request.kind = WebCacheRequest::Kind::Extensions;
+  request.url = url;
+  request.relativePath = urlString;
+  request.generation = m_generation;
+  request.attemptId = ++m_next_attempt_id;
+  request.timeoutMs = transferTimeoutMs;
+  m_extensions_attempt_id = request.attemptId;
 
   qDebug() << "WebCache: Fetching extensions from" << url;
-  QNetworkReply *reply = m_extensions_manager->get(request);
-  connect(reply, &QNetworkReply::finished, this,
-          [this, reply] { onExtensionsFinished(reply); });
-  QTimer::singleShot(5000, reply, [reply] {
-    if (reply->isRunning()) {
-      reply->abort();
-    }
-  });
+  dispatch(m_extensions_worker, request);
   return true;
 }
 
-void WebCache::onExtensionsFinished(QNetworkReply *reply)
+void WebCache::onWorkerFinished(const WebCacheResult &result)
 {
-  if (reply->request().attribute(generationAttribute).toULongLong()
-      != m_generation) {
-    reply->deleteLater();
+  switch (result.request.kind) {
+  case WebCacheRequest::Kind::Asset:
+    onDownloadFinished(result);
+    break;
+  case WebCacheRequest::Kind::Directory:
+    onDirectoryFinished(result);
+    break;
+  case WebCacheRequest::Kind::Extensions:
+    onExtensionsFinished(result);
+    break;
+  }
+}
+
+void WebCache::onExtensionsFinished(const WebCacheResult &result)
+{
+  if (result.request.generation != m_generation
+      || result.request.attemptId != m_extensions_attempt_id) {
     return;
   }
 
-  const auto fail = [this, reply] {
+  if (!result.succeeded()) {
+    const WebCacheRetryDecision decision = WebCacheRetryPolicy::decide(
+        result.request.attempt, result.httpStatus, result.networkError,
+        !result.fileError.isEmpty());
+    if (decision.retry) {
+      WebCacheRequest retry = result.request;
+      const quint64 generation = m_generation;
+      QTimer::singleShot(decision.retryDelayMs, this,
+                         [this, retry, generation]() mutable {
+        if (generation != m_generation
+            || m_formats.manifestState() != AssetFormats::ManifestState::Pending) {
+          return;
+        }
+        ++retry.attempt;
+        retry.attemptId = ++m_next_attempt_id;
+        m_extensions_attempt_id = retry.attemptId;
+        dispatch(m_extensions_worker, retry);
+      });
+      return;
+    }
+
+    qDebug() << "WebCache: extensions.json failed:" << result.errorString
+             << "status" << result.httpStatus;
     m_formats.clearManifest();
     emit extensionsFailed();
-    reply->deleteLater();
-  };
+    return;
+  }
 
-  if (reply->error() != QNetworkReply::NoError) {
-    qDebug() << "WebCache: extensions.json failed:" << reply->errorString();
-    fail();
-    return;
-  }
-  if (reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() != 200) {
-    qDebug() << "WebCache: extensions.json returned status"
-             << reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-    fail();
-    return;
-  }
-  if (!m_formats.loadManifest(reply->readAll())) {
+  if (!m_formats.loadManifest(result.data)) {
     qWarning() << "WebCache: Invalid extensions.json";
-    fail();
+    m_formats.clearManifest();
+    emit extensionsFailed();
     return;
   }
 
   emit extensionsLoaded();
-  reply->deleteLater();
 }
 
 QString WebCache::requestAsset(AssetClass assetClass, const QString &relativePath)
@@ -189,6 +250,7 @@ QString WebCache::requestAsset(AssetClass assetClass, const QString &relativePat
   if (!remoteAssetsActive()) {
     return {};
   }
+  expireFailures();
 
   const QString basePath = normalizeRelativePath(relativePath);
   if (basePath.isEmpty()) {
@@ -208,6 +270,7 @@ QString WebCache::requestExact(const QString &relativePath)
   if (!remoteAssetsActive()) {
     return {};
   }
+  expireFailures();
 
   const QString basePath = normalizeRelativePath(relativePath);
   if (basePath.isEmpty()) {
@@ -239,66 +302,70 @@ bool WebCache::requestDirectory(const QString &relativePath, int maxFiles)
     return false;
   }
 
-  QNetworkRequest request{url};
-  request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
-                       QNetworkRequest::NoLessSafeRedirectPolicy);
-  request.setAttribute(relativePathAttribute, basePath);
-  request.setAttribute(generationAttribute, m_generation);
-  request.setAttribute(directoryLimitAttribute, maxFiles);
+  WebCacheRequest request;
+  request.kind = WebCacheRequest::Kind::Directory;
+  request.url = url;
+  request.relativePath = basePath;
+  request.generation = m_generation;
+  request.attemptId = ++m_next_attempt_id;
+  request.directoryLimit = maxFiles;
+  request.timeoutMs = transferTimeoutMs;
+  m_pending_directories.insert(basePath, request.attemptId);
 
-  m_pending_directories.insert(basePath);
   qDebug() << "WebCache: Fetching directory" << remoteUrl;
-  QNetworkReply *reply = m_directory_manager->get(request);
-  QTimer::singleShot(10000, reply, [reply] {
-    if (reply->isRunning()) {
-      reply->abort();
-    }
-  });
+  dispatch(m_directory_worker, request);
   return true;
 }
 
-void WebCache::onDirectoryFinished(QNetworkReply *reply)
+void WebCache::onDirectoryFinished(const WebCacheResult &result)
 {
-  if (reply->request().attribute(generationAttribute).toULongLong()
-      != m_generation) {
-    reply->deleteLater();
+  const QString relativePath = result.request.relativePath;
+  const auto pending = m_pending_directories.constFind(relativePath);
+  if (result.request.generation != m_generation
+      || pending == m_pending_directories.constEnd()
+      || pending.value() != result.request.attemptId) {
     return;
   }
 
-  const QString relativePath =
-      reply->request().attribute(relativePathAttribute).toString();
-  m_pending_directories.remove(relativePath);
+  if (!result.succeeded()) {
+    const WebCacheRetryDecision decision = WebCacheRetryPolicy::decide(
+        result.request.attempt, result.httpStatus, result.networkError,
+        !result.fileError.isEmpty());
+    if (decision.retry) {
+      WebCacheRequest retry = result.request;
+      QTimer::singleShot(decision.retryDelayMs, this,
+                         [this, retry, relativePath]() mutable {
+        auto it = m_pending_directories.find(relativePath);
+        if (it == m_pending_directories.end()
+            || it.value() != retry.attemptId
+            || retry.generation != m_generation) {
+          return;
+        }
+        ++retry.attempt;
+        retry.attemptId = ++m_next_attempt_id;
+        it.value() = retry.attemptId;
+        dispatch(m_directory_worker, retry);
+      });
+      return;
+    }
 
-  const auto fail = [this, reply, relativePath] {
+    m_pending_directories.remove(relativePath);
+    qDebug() << "WebCache: Directory failed for" << result.request.url
+             << result.errorString << "status" << result.httpStatus;
     emit directoryDownloadFailed(relativePath);
-    reply->deleteLater();
-  };
-
-  if (reply->error() != QNetworkReply::NoError) {
-    qDebug() << "WebCache: Directory failed for" << reply->url()
-             << reply->errorString();
-    fail();
-    return;
-  }
-  if (reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() != 200) {
-    qDebug() << "WebCache: Directory returned status"
-             << reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt()
-             << "for" << reply->url();
-    fail();
     return;
   }
 
-  const QString html = QString::fromUtf8(reply->readAll());
-  const int maxFiles =
-      reply->request().attribute(directoryLimitAttribute).toInt();
-  const DirectoryListing::Result listing = DirectoryListing::parse(html, maxFiles);
+  m_pending_directories.remove(relativePath);
+  const QString html = QString::fromUtf8(result.data);
+  const DirectoryListing::Result listing =
+      DirectoryListing::parse(html, result.request.directoryLimit);
 
   qDebug() << "WebCache: Directory" << relativePath << "contains"
            << listing.files.size() << "files and" << listing.folders.size()
            << "folders";
   emit directoryDownloaded(relativePath, listing.files);
   emit directoryListingDownloaded(relativePath, listing.files, listing.folders);
-  reply->deleteLater();
 }
 
 QString WebCache::urlCachePath(const QString &remoteUrl) const
@@ -338,11 +405,12 @@ QString WebCache::requestUrl(const QString &remoteUrl)
   if (!Options::getInstance().assetStreaming()) {
     return {};
   }
+  expireFailures();
 
   const QUrl url(remoteUrl);
   const QString key = url.toString();
   const QString localPath = urlCachePath(key);
-  if (localPath.isEmpty() || m_failed_downloads.contains(key)) {
+  if (localPath.isEmpty() || isCoolingDown(key)) {
     return {};
   }
   if (file_exists(localPath) && !isExpired(localPath)) {
@@ -365,7 +433,7 @@ QString WebCache::resolveCandidates(const QStringList &candidates) const
 
   for (const QString &candidate : candidates) {
     const QString lowerPath = normalizeRelativePath(candidate);
-    if (lowerPath.isEmpty() || m_failed_downloads.contains(lowerPath)) {
+    if (lowerPath.isEmpty() || isCoolingDown(lowerPath)) {
       continue;
     }
 
@@ -385,7 +453,7 @@ void WebCache::download(const QString &relativePath)
   const QString subdir = cacheSubdir();
   if (!remoteAssetsActive() || lowerPath.isEmpty() || subdir.isEmpty()
       || m_pending_downloads.contains(lowerPath)
-      || m_failed_downloads.contains(lowerPath)) {
+      || isCoolingDown(lowerPath)) {
     return;
   }
 
@@ -402,76 +470,78 @@ void WebCache::download(const QString &relativePath)
 void WebCache::startDownload(const QString &remoteUrl, const QString &localPath,
                              const QString &relativePath, quint64 generation)
 {
-  QNetworkRequest request{QUrl(remoteUrl)};
-  request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
-                       QNetworkRequest::NoLessSafeRedirectPolicy);
-  request.setAttribute(localPathAttribute, localPath);
-  request.setAttribute(relativePathAttribute, relativePath);
-  request.setAttribute(generationAttribute, generation);
-
-  m_pending_downloads.insert(relativePath);
-  qDebug() << "WebCache: Downloading" << remoteUrl;
-  m_network_manager->get(request);
+  WebCacheRequest request;
+  request.kind = WebCacheRequest::Kind::Asset;
+  request.url = QUrl(remoteUrl);
+  request.localPath = localPath;
+  request.relativePath = relativePath;
+  request.generation = generation;
+  request.timeoutMs = transferTimeoutMs;
+  sendDownload(request);
 }
 
-void WebCache::onDownloadFinished(QNetworkReply *reply)
+void WebCache::sendDownload(WebCacheRequest request)
 {
-  const quint64 generation =
-      reply->request().attribute(generationAttribute).toULongLong();
-  if (generation != m_generation && generation != independentGeneration) {
-    reply->deleteLater();
+  request.attemptId = ++m_next_attempt_id;
+  if (request.attempt == 1) {
+    m_failed_downloads.remove(request.relativePath);
+  }
+  m_pending_downloads.insert(request.relativePath, request);
+  qDebug() << "WebCache: Downloading" << request.url
+           << "attempt" << request.attempt;
+  dispatch(m_network_worker, request);
+}
+
+void WebCache::onDownloadFinished(const WebCacheResult &result)
+{
+  const QString relativePath = result.request.relativePath;
+  auto pending = m_pending_downloads.find(relativePath);
+  if (pending == m_pending_downloads.end()
+      || pending.value().attemptId != result.request.attemptId) {
+    return;
+  }
+  if (result.request.generation != m_generation
+      && result.request.generation != independentGeneration) {
+    m_pending_downloads.erase(pending);
     return;
   }
 
-  const QString localPath = reply->request().attribute(localPathAttribute).toString();
-  const QString relativePath =
-      reply->request().attribute(relativePathAttribute).toString();
-  m_pending_downloads.remove(relativePath);
-
-  const auto fail = [this, reply, &relativePath] {
-    m_failed_downloads.insert(relativePath);
-    emit downloadFailed(relativePath);
-    reply->deleteLater();
-  };
-
-  if (reply->error() != QNetworkReply::NoError) {
-    qDebug() << "WebCache: Download failed for" << reply->url()
-             << reply->errorString();
-    fail();
-    return;
-  }
-  if (reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() != 200) {
-    qDebug() << "WebCache: Download returned status"
-             << reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt()
-             << "for" << reply->url();
-    fail();
+  if (result.succeeded()) {
+    m_pending_downloads.erase(pending);
+    m_failed_downloads.remove(relativePath);
+    qDebug() << "WebCache: Cached" << result.request.localPath;
+    emit fileDownloaded(relativePath);
     return;
   }
 
-  QDir directory = QFileInfo(localPath).absoluteDir();
-  if (!directory.exists() && !directory.mkpath(".")) {
-    qWarning() << "WebCache: Failed to create directory" << directory.absolutePath();
-    fail();
+  const WebCacheRetryDecision decision = WebCacheRetryPolicy::decide(
+      result.request.attempt, result.httpStatus, result.networkError,
+      !result.fileError.isEmpty());
+  if (decision.retry) {
+    WebCacheRequest retry = result.request;
+    QTimer::singleShot(decision.retryDelayMs, this,
+                       [this, retry, relativePath]() mutable {
+      auto it = m_pending_downloads.find(relativePath);
+      if (it == m_pending_downloads.end()
+          || it.value().attemptId != retry.attemptId
+          || (retry.generation != m_generation
+              && retry.generation != independentGeneration)) {
+        return;
+      }
+      ++retry.attempt;
+      sendDownload(retry);
+    });
     return;
   }
 
-  QSaveFile file(localPath);
-  if (!file.open(QIODevice::WriteOnly)) {
-    qWarning() << "WebCache: Failed to open file for writing:" << localPath;
-    fail();
-    return;
-  }
-
-  const QByteArray data = reply->readAll();
-  if (file.write(data) != data.size() || !file.commit()) {
-    qWarning() << "WebCache: Failed to write file:" << localPath;
-    fail();
-    return;
-  }
-
-  qDebug() << "WebCache: Cached" << localPath;
-  emit fileDownloaded(relativePath);
-  reply->deleteLater();
+  m_pending_downloads.erase(pending);
+  m_failed_downloads.insert(
+      relativePath,
+      QDateTime::currentDateTimeUtc().addMSecs(decision.failureCacheMs));
+  qDebug() << "WebCache: Download failed for" << result.request.url
+           << result.errorString << result.fileError
+           << "status" << result.httpStatus;
+  emit downloadFailed(relativePath);
 }
 
 QString WebCache::getCachedPath(const QString &relativePath,
