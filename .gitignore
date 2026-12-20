@@ -28,6 +28,7 @@ base/sounds
 base/callwords.ini
 base/config.ini
 base/serverlist.txt
+base/serverlists.txt
 *.ini
 
 .qmake.stash

@@ -86,11 +86,14 @@ void Courtroom::refresh_emotes()
   const int x_stride = x_spacing + button_width;
   const int y_stride = y_spacing + button_height;
 
+  // A missing or incomplete theme can leave the button size and spacing at
+  // zero, which would divide by zero below. Bail out instead of crashing.
   if (button_width <= 0 || button_height <= 0 || x_stride <= 0 || y_stride <= 0)
   {
     emote_columns = 1;
     emote_rows = 1;
     max_emotes_on_page = 1;
+    qWarning() << "invalid emote button size/spacing in courtroom_design.ini";
     ui_emotes->hide();
     return;
   }

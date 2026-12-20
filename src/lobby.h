@@ -39,13 +39,20 @@ private:
 
   void list_favorites();
   void list_demos();
+  void update_server_pins();
+  void set_favorite_button_state(bool favorited);
   void get_motd();
   void check_for_updates();
   void reset_selection();
   bool connect_to_selected_server();
+  QString demo_path_for_item(QTreeWidgetItem *item) const;
+  bool activate_demo_path(const QString &filepath);
+  bool activate_selected_demo();
+  bool start_demo_connection();
 
   int last_index = -1;
   bool join_after_connect = false;
+  bool demo_launch_pending = false;
 
   enum TabPage { SERVER, FAVORITES, DEMOS };
 
@@ -105,7 +112,7 @@ private slots:
   void on_list_doubleclicked(QTreeWidgetItem *p_item, int column);
   void on_favorite_tree_clicked(QTreeWidgetItem *p_item, int column);
   void on_server_search_edited(QString p_text);
-  void on_demo_clicked(QTreeWidgetItem *item, int column);
+  void on_demo_selected(QTreeWidgetItem *item, int column);
   void onReloadThemeRequested(); // Oh boy.
   void onSettingsRequested();
 };

@@ -84,6 +84,7 @@ void AOApplication::server_packet_received(AOPacket *p_packet)
 
     client_id = f_contents.at(0).toInt();
     server_software = f_contents.at(1);
+    demo_mode = server_software == QStringLiteral("DEMOINTERNAL");
 
     net_manager->server_connected(true);
 
@@ -374,6 +375,8 @@ void AOApplication::server_packet_received(AOPacket *p_packet)
     courtroom_loaded = true;
 
     destruct_lobby();
+    if (demo_mode)
+      show_demo_controls();
     log_to_demo = false;
   }
   else if (header == "BN") {
@@ -736,10 +739,9 @@ void AOApplication::server_packet_received(AOPacket *p_packet)
     }
   }
   else if (header == "CHECK") {
-    if (!courtroom_constructed)
-      goto end;
-
-    qint64 ping_time = w_courtroom->pong();
+    // Liveness and latency are measured in NetworkManager so they also work
+    // before a courtroom exists and while the connection is still recovering.
+    qint64 ping_time = net_manager->last_ping_latency();
     qDebug() << "ping:" << ping_time;
     if (ping_time != -1)
       latency = ping_time;

@@ -3,6 +3,11 @@
 
 #include <QMap>
 #include <QString>
+#include <QStringList>
+#include <QUrl>
+
+inline constexpr const char *DEFAULT_MS_BASEURL =
+    "https://servers.aceattorneyonline.com";
 
 enum connection_type {
   TCP,
@@ -14,6 +19,11 @@ static QMap<QString, connection_type> to_connection_type = {
     {"ws", connection_type::WEBSOCKETS}
 };
 
+struct server_list_source {
+  QString label;
+  QUrl url;
+};
+
 struct server_type {
   QString name;
   QString desc;
@@ -21,7 +31,13 @@ struct server_type {
   int port;
   int players = -1;
   connection_type socket_type;
+  QStringList sources;
 };
+
+inline QString server_endpoint_key(const server_type &server)
+{
+  return server.ip.trimmed().toLower() + ':' + QString::number(server.port);
+}
 
 struct emote_type {
   QString comment;

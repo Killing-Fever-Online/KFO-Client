@@ -2,60 +2,51 @@
 #define DEMOSERVER_H
 
 #include "aopacket.h"
+#include "demoplayer.h"
 
 #include <QDebug>
 #include <QObject>
-#include <QQueue>
 #include <QTcpServer>
 #include <QTcpSocket>
-#include <QTimer>
-#include <QFileDialog>
-#include <QMessageBox>
 
-class DemoServer : public QObject
-{
-    Q_OBJECT
+class DemoServer : public QObject {
+  Q_OBJECT
 public:
-    explicit DemoServer(QObject *parent = nullptr);
+  explicit DemoServer(QObject *parent = nullptr);
+  ~DemoServer() override;
 
-    bool server_started = false;
-    int port = 27088;
-    int max_wait = -1;
+  bool server_started = false;
+  int port = 27088;
 
-    void set_demo_file(QString filepath);
-    void open_file();
+  DemoPlayer *player() const { return m_player; }
 
-private:
-    void handle_packet(AOPacket *packet);
-    void load_demo(QString filename);
-    void reset_state();
-
-    QTcpServer* tcp_server;
-    QTcpSocket* client_sock = nullptr;
-    bool client_connected = false;
-    bool partial_packet = false;
-    bool debug_mode = false;
-    QString temp_packet = "";
-    QQueue<QString> demo_data;
-    QString sc_packet;
-    int num_chars = 0;
-    QString p_path;
-    QTimer *timer;
-    int elapsed_time = 0;
-    QString filename;
-
-private slots:
-    void accept_connection();
-    void destroy_connection();
-    void recv_data();
-    void client_disconnect();
-    void playback();
+  void set_demo_file(const QString &filepath);
+  bool open_file();
 
 public slots:
-    void start_server();
+  bool start_server();
+
+private slots:
+  void accept_connection();
+  void recv_data();
+  void client_disconnect();
 
 signals:
-    void skip_timers(qint64 msecs);
+  void skip_timers(qint64 msecs);
+  void show_controls_requested();
+  void session_ended();
+
+private:
+  void handle_packet(AOPacket *packet);
+  bool load_demo(const QString &filename);
+  void reset_state();
+  void send_demo_message(const QString &message);
+  void send_packet(const QString &packet);
+
+  QTcpServer *tcp_server;
+  QTcpSocket *client_sock = nullptr;
+  DemoPlayer *m_player = nullptr;
+  QString filename;
 };
 
 #endif // DEMOSERVER_H

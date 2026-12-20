@@ -1,4 +1,5 @@
 #include "aoapplication.h"
+#include "widgets/demo_control_window.h"
 
 #include "archive_drop_handler.h"
 #include "bassmidi.h"
@@ -14,7 +15,14 @@
 
 #include "widgets/aooptionsdialog.h"
 
+#include <QDesktopServices>
+#include <QDir>
 #include <QFile>
+#include <QFileInfo>
+#include <QMessageBox>
+#include <QSet>
+#include <QUrl>
+#include <QWindow>
 
 static QtMessageHandler original_message_handler;
 static AOApplication *message_handler_context;
@@ -33,6 +41,17 @@ AOApplication::AOApplication(int &argc, char **argv) : QApplication(argc, argv)
   seed_base_if_missing();
 
   net_manager = new NetworkManager(this);
+  connect(net_manager, &NetworkManager::connectionLost, this,
+          &AOApplication::server_disconnected);
+  connect(net_manager, &NetworkManager::packetSendFailed, this, [this] {
+    if (courtroom_constructed && !m_reconnecting) {
+      w_courtroom->append_server_chatmessage(
+          tr("CLIENT"),
+          tr("Your last action could not be sent because the connection was "
+             "lost."),
+          "1");
+    }
+  });
   discord = new AttorneyOnline::Discord();
   m_webcache = new WebCache(this);
   connect(m_webcache, &WebCache::extensionsLoaded, this,
@@ -41,10 +60,12 @@ AOApplication::AOApplication(int &argc, char **argv) : QApplication(argc, argv)
           &AOApplication::processPausedServerPackets);
   connect(m_webcache, &WebCache::fileDownloaded, this,
           [this](const QString &relativePath) {
+            if (relativePath.contains("://"))
+              return;
             if (relativePath.endsWith(".ini"))
-            {
               invalidate_lookup_cache();
-            }
+            else
+              invalidate_cached_path(VPath(relativePath));
           });
 
   m_mounts = new MountManager(this);
@@ -55,15 +76,22 @@ AOApplication::AOApplication(int &argc, char **argv) : QApplication(argc, argv)
   m_package_installer = new PackageInstaller(m_mounts, this);
   connect(m_package_installer, &PackageInstaller::packagesChanged, this,
           [this] { invalidate_lookup_cache(); });
+  connect(m_package_installer, &PackageInstaller::baseChanged, this, [this] {
+    invalidate_lookup_cache();
+    ensureValidTheme();
+    if (lobby_constructed)
+      QMetaObject::invokeMethod(w_lobby, "onReloadThemeRequested");
+  });
   m_archive_drop_handler = new ArchiveDropHandler(m_package_installer, this);
 
   asset_lookup_cache.reserve(2048);
+  asset_missing_cache.reserve(512);
 
   message_handler_context = this;
   original_message_handler = qInstallMessageHandler(message_handler);
 
   setApplicationVersion(get_version_string());
-  setApplicationDisplayName(tr("Attorney Online KFO: %1").arg(applicationVersion()));
+  setApplicationDisplayName(applicationVersion());
 
   // Qt5 had hard-coded colors. Qt6 uses Windows accent color for several palette roles,
   // which breaks AO's UI since it wasn't designed with that in mind. Hard-code the colors.
@@ -82,6 +110,8 @@ AOApplication::~AOApplication()
 {
   destruct_lobby();
   destruct_courtroom();
+  delete demo_controls;
+  demo_controls = nullptr;
   delete discord;
   qInstallMessageHandler(original_message_handler);
 }
@@ -118,6 +148,9 @@ void AOApplication::construct_lobby()
     return;
   }
 
+  demo_mode = false;
+  server_software.clear();
+
   w_lobby = new Lobby(this, net_manager);
   lobby_constructed = true;
 
@@ -129,10 +162,43 @@ void AOApplication::construct_lobby()
   if (Options::getInstance().discordEnabled())
     discord->state_lobby();
 
+  if (demo_controls)
+    demo_controls->setPlayer(nullptr);
   if (demo_server)
-      demo_server->deleteLater();
+    demo_server->deleteLater();
   demo_server = new DemoServer(this);
+
+  if (!demo_controls)
+    demo_controls = new DemoControlWindow();
+  demo_controls->setPlayer(demo_server->player());
+  connect(demo_server, &DemoServer::show_controls_requested, this,
+          &AOApplication::show_demo_controls);
+  connect(demo_server, &DemoServer::session_ended, this, [this]() {
+    if (demo_controls)
+      demo_controls->hide();
+  });
+
   w_lobby->show();
+}
+
+void AOApplication::show_demo_controls()
+{
+  if (!demo_controls || !demo_server || !demo_server->player() ||
+      !demo_server->player()->hasFile()) {
+    return;
+  }
+  demo_controls->winId();
+  QWidget *mainWindow = courtroom_constructed
+                            ? static_cast<QWidget *>(w_courtroom)
+                            : static_cast<QWidget *>(w_lobby);
+  if (mainWindow && mainWindow->windowHandle() &&
+      demo_controls->windowHandle()) {
+    demo_controls->windowHandle()->setTransientParent(
+        mainWindow->windowHandle());
+  }
+  demo_controls->show();
+  demo_controls->raise();
+  demo_controls->activateWindow();
 }
 
 void AOApplication::destruct_lobby()
@@ -142,9 +208,91 @@ void AOApplication::destruct_lobby()
     return;
   }
 
+  if (demo_controls)
+    demo_controls->hide();
   delete w_lobby;
   w_lobby = nullptr;
   lobby_constructed = false;
+}
+
+QStringList AOApplication::availableThemes() const
+{
+  QSet<QString> themes;
+
+  QStringList bases;
+  if (m_mounts != nullptr)
+    bases = m_mounts->resolvedMountPaths();
+  bases.push_front(get_base_path());
+
+  for (const QString &base : bases) {
+    QDir theme_dir(base + "/themes");
+    for (const QString &name :
+         theme_dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+      themes.insert(name);
+    }
+    // Some themes are shipped as Qt resource bundles next to the folders.
+    for (const QString &file :
+         theme_dir.entryList({"*.rcc"}, QDir::Files)) {
+      themes.insert(QFileInfo(file).completeBaseName());
+    }
+  }
+
+  QStringList result = themes.values();
+  result.sort(Qt::CaseInsensitive);
+  return result;
+}
+
+bool AOApplication::ensureValidTheme()
+{
+  const QStringList themes = availableThemes();
+  if (themes.isEmpty())
+    return false;
+
+  const QString current = Options::getInstance().theme();
+  if (themes.contains(current))
+    return true;
+
+  const QString fallback =
+      themes.contains(default_theme) ? default_theme : themes.first();
+  qWarning() << "theme" << current << "is not installed; falling back to"
+             << fallback;
+  Options::getInstance().setTheme(fallback);
+  return true;
+}
+
+void AOApplication::promptMissingThemes(QWidget *parent)
+{
+  // forgive me father for I have hard-coded a url path
+  const QString download_url =
+      "https://github.com/Killing-Fever-Online/KFO-Themes/releases/latest/download/KFO-Themes.7z";
+  const QString download_page =
+      "https://github.com/Killing-Fever-Online/KFO-Themes/releases/latest";
+
+  if (parent == nullptr && lobby_constructed)
+    parent = w_lobby;
+
+  QMessageBox box(parent);
+  box.setIcon(QMessageBox::Critical);
+  box.setWindowTitle(tr("No valid themes found"));
+  box.setText(tr("No valid themes were found in your base/themes folder."));
+  box.setInformativeText(
+      tr("You cannot join a server until a theme is installed."));
+
+  auto *install_button =
+      box.addButton(tr("Install themes automatically"), QMessageBox::ActionRole);
+  auto *close_button = box.addButton(QMessageBox::Close);
+  auto *download_button =
+      box.addButton(tr("Open download page"), QMessageBox::ActionRole);
+  box.setDefaultButton(install_button);
+  box.setEscapeButton(close_button);
+
+  box.exec();
+
+  if (box.clickedButton() == install_button)
+    m_package_installer->installArchiveFromUrl(
+        download_url, parent, PackageInstaller::InstallTarget::Base);
+  else if (box.clickedButton() == download_button)
+    QDesktopServices::openUrl(QUrl(download_page));
 }
 
 void AOApplication::construct_courtroom()
@@ -165,6 +313,19 @@ void AOApplication::construct_courtroom()
   if (demo_server != nullptr) {
     QObject::connect(demo_server, &DemoServer::skip_timers,
                      w_courtroom, &Courtroom::skip_clocks);
+    QObject::connect(demo_server->player(), &DemoPlayer::skipChatQueueRequested,
+                     w_courtroom, &Courtroom::skip_demo_chat_queue);
+    QObject::connect(demo_server->player(), &DemoPlayer::resetClientRequested,
+                     w_courtroom, &Courtroom::resetDemoState);
+    QObject::connect(demo_server->player(),
+                     &DemoPlayer::snapshotRestoreRequested, w_courtroom,
+                     &Courtroom::restoreDemoSnapshot);
+    QObject::connect(w_courtroom, &Courtroom::chatMessageStarted,
+                     demo_server->player(), &DemoPlayer::onChatMessageStarted,
+                     Qt::QueuedConnection);
+    QObject::connect(w_courtroom, &Courtroom::chatMessageFinished,
+                     demo_server->player(), &DemoPlayer::onChatMessageFinished,
+                     Qt::QueuedConnection);
   }
   else {
     qWarning() << "demo server did not exist during courtroom construction";
@@ -178,6 +339,8 @@ void AOApplication::destruct_courtroom()
     return;
   }
 
+  if (demo_controls)
+    demo_controls->hide();
   delete w_courtroom;
   w_courtroom = nullptr;
   courtroom_constructed = false;
@@ -189,7 +352,7 @@ QString AOApplication::get_version_string()
          QString::number(MINOR_VERSION) + " (" + VERSION_STATUS + ")";
 }
 
-void AOApplication::server_disconnected()
+void AOApplication::server_disconnected(const QString &reason)
 {
   if (m_reconnecting)
       return;
@@ -202,9 +365,13 @@ void AOApplication::server_disconnected()
   while (true)
   {
     QMessageBox msgBox;
-    msgBox.setText(first_attempt
-                    ? tr("Disconnected from server.")
-                    : tr("Failed to reconnect to server."));
+    if (first_attempt) {
+      msgBox.setText(reason.isEmpty() ? tr("Disconnected from server.")
+                                      : tr("Disconnected from server.\n\n%1")
+                                            .arg(reason));
+    } else {
+      msgBox.setText(tr("Failed to reconnect to server."));
+    }
     QPushButton *btn_lobby =
         msgBox.addButton(tr("Return to Lobby"), QMessageBox::RejectRole);
     QPushButton *btn_reconnect =

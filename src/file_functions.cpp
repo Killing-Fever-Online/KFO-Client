@@ -67,19 +67,24 @@ QString get_app_dir_path()
 
 QString get_base_path()
 {
-  QString base_path = "";
+  // Called from every get_real_path() miss; applicationDirPath() never changes
+  // while the process is running, so resolve it once.
+  static const QString base_path = [] {
+    QString path;
 #ifdef ANDROID
-  QString sdcard_storage = getenv("SECONDARY_STORAGE");
-  if (dir_exists(sdcard_storage + "/base/")) {
-    base_path = sdcard_storage + "/base/";
-  }
-  else {
-    QString external_storage = getenv("EXTERNAL_STORAGE");
-    base_path = external_storage + "/base/";
-  }
+    QString sdcard_storage = getenv("SECONDARY_STORAGE");
+    if (dir_exists(sdcard_storage + "/base/")) {
+      path = sdcard_storage + "/base/";
+    }
+    else {
+      QString external_storage = getenv("EXTERNAL_STORAGE");
+      path = external_storage + "/base/";
+    }
 #else
-  base_path = get_app_dir_path() + "/base/";
+    path = get_app_dir_path() + "/base/";
 #endif
+    return path;
+  }();
   return base_path;
 }
 
@@ -210,7 +215,8 @@ bool moveFileInto(const QString &sourcePath, const QString &destPath,
 }
 
 bool moveDirectoryContentsInto(const QString &sourcePath,
-                               const QString &destPath, QString *error)
+                               const QString &destPath, QString *error,
+                               bool overwrite)
 {
   if (!QDir().mkpath(destPath)) {
     if (error != nullptr) {
@@ -225,12 +231,34 @@ bool moveDirectoryContentsInto(const QString &sourcePath,
   for (const QFileInfo &entry : entries) {
     const QString destination = QDir(destPath).filePath(entry.fileName());
     if (entry.isDir()) {
-      if (!moveDirectoryInto(entry.absoluteFilePath(), destination, error)) {
+      if (!overwrite) {
+        if (!moveDirectoryInto(entry.absoluteFilePath(), destination, error)) {
+          return false;
+        }
+        continue;
+      }
+      if (QFileInfo::exists(destination) && !QFileInfo(destination).isDir()) {
+        QFile::remove(destination);
+      }
+      const bool merged =
+          QFileInfo(destination).isDir()
+              ? moveDirectoryContentsInto(entry.absoluteFilePath(), destination,
+                                          error, overwrite)
+              : moveDirectoryInto(entry.absoluteFilePath(), destination, error);
+      if (!merged) {
         return false;
       }
     }
-    else if (!moveFileInto(entry.absoluteFilePath(), destination, error)) {
-      return false;
+    else {
+      if (overwrite && QFileInfo::exists(destination)) {
+        if (QFileInfo(destination).isDir())
+          QDir(destination).removeRecursively();
+        else
+          QFile::remove(destination);
+      }
+      if (!moveFileInto(entry.absoluteFilePath(), destination, error)) {
+        return false;
+      }
     }
   }
   return true;

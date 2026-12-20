@@ -525,6 +525,7 @@ void WebCache::clearCache()
     qWarning() << "WebCache: Failed to clear cache directory";
   }
   m_failed_downloads.clear();
+  ao_app->invalidate_lookup_cache();
 }
 
 qint64 WebCache::getCacheSize() const

@@ -9,6 +9,7 @@
 #include "aoemotebutton.h"
 #include "aoevidencebutton.h"
 #include "aoevidencedisplay.h"
+#include "aoevidencetextedit.h"
 #include "aoimage.h"
 #include "aolayer.h"
 #include "aomusicplayer.h"
@@ -19,6 +20,7 @@
 #include "aotextarea.h"
 #include "chatlogpiece.h"
 #include "datatypes.h"
+#include "demosnapshot.h"
 #include "debug_functions.h"
 #include "file_functions.h"
 #include "hardware_functions.h"
@@ -203,6 +205,11 @@ public:
   // sets desk and bg based on pos in chatmessage
   void set_scene(bool show_desk, QString f_side);
 
+  // play a music channel without logging or replaying an already playing track
+  void play_demo_music(const QString &song, int channel);
+  void resetDemoEnvironment();
+  void clearDemoMusic();
+
   // sets ui_vp_player_char according to SELF_OFFSET, only a function bc it's used with desk_mod 4 and 5
   void set_self_offset(const QString& p_list);
 
@@ -251,6 +258,14 @@ public:
 
   // Skip the current queue, adding all the queue messages to the logs if desynchronized logs are disabled
   void skip_chatmessage_queue();
+  // Skip pending messages on demo controls, matching area transfer/objection behavior
+  void skip_demo_chat_queue();
+  // Drop pending messages without logging, used when demo playback is reset or seeks
+  void clear_demo_chat_queue();
+  // Clear all demo-managed presentation state without logging or playing audio.
+  void resetDemoState();
+  // Apply a demo timeline snapshot after clearing managed state.
+  void restoreDemoSnapshot(const DemoSnapshot &snapshot);
 
   enum LogMode {
     IO_ONLY,
@@ -398,7 +413,6 @@ public:
   void format_clock(int id, QString timer_format, qint64 msecs);
   void interval_clock(int id, qint64 timer_interval);
 
-  qint64 pong();
   // Truncates text so it fits within theme-specified boundaries and sets the tooltip to the full string
   void truncate_label_text(QWidget* p_widget, QString p_identifier);
 
@@ -492,16 +506,10 @@ private:
 
   // Pending chatmessage that is waiting on its downloads to finish
   QStringList pending_chatmessage;
-
-  // triggers ping_server() every 45 seconds
-  QTimer *keepalive_timer;
+  bool m_interruptNextChatmessage = false;
 
   // determines how fast messages tick onto screen
   QTimer *chat_tick_timer;
-
-  // count up timer to check how long it took for us to get a response from ping_server()
-  QElapsedTimer ping_timer;
-  bool is_pinging = false;
 
   // int chat_tick_interval = 60;
   // which tick position(character in chat message) we are at
@@ -731,6 +739,7 @@ private:
   QString selected_side = "";
 
   QString current_background = "default";
+  std::array<QString, DemoSnapshot::musicChannelCount> m_demo_music_tracks;
   QString current_side = "";
   QString current_desk = "";
 
@@ -941,7 +950,7 @@ private:
   AOButton *ui_evidence_transfer;
   AOButton *ui_evidence_save;
   AOButton *ui_evidence_load;
-  QPlainTextEdit *ui_evidence_description;
+  AOEvidenceTextEdit *ui_evidence_description;
 
 
   AOImage *ui_char_select_background;
@@ -955,6 +964,11 @@ private:
   QVector<AOCharButton *> ui_char_button_list;
   QVector<int> ui_char_button_list_filtered;
   QVector<QTreeWidgetItem *> ui_char_list_items;
+
+  // Resolves character icons in small idle slices so page navigation never
+  // has to hit the filesystem.
+  QTimer *char_icon_warmup_timer = nullptr;
+  int char_icon_warmup_index = 0;
 
   AOButton *ui_back_to_lobby;
 
@@ -977,6 +991,10 @@ private:
   void ensure_char_button_pool(int count);
   void put_button_in_place(int starting, int chars_on_this_page);
   void filter_character_list();
+  void start_char_icon_warmup();
+  void stop_char_icon_warmup();
+  void warm_char_icons_step();
+  void resolve_char_icon(int char_id);
 
   void initialize_emotes();
   void refresh_emotes();
@@ -999,6 +1017,9 @@ private:
 
   void set_charname(QString char_name);
 
+signals:
+  void chatMessageStarted();
+  void chatMessageFinished();
 public slots:
   void objection_done();
   void preanim_done();
@@ -1188,8 +1209,6 @@ private slots:
   void on_switch_area_music_clicked();
 
   void on_application_state_changed(Qt::ApplicationState state);
-
-  void ping_server();
 
   // Proceed to parse the oldest chatmessage and remove it from the stack
   void chatmessage_dequeue();

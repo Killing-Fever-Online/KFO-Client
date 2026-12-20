@@ -6,61 +6,72 @@
 #include "options.h"
 
 #include <QAbstractSocket>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QNetworkReply>
 #include <QDesktopServices>
+#include <QObject>
 #include <QPushButton>
 
-NetworkManager::NetworkManager(AOApplication *parent) : QObject(parent)
+#include <memory>
+#include <utility>
+
+namespace {
+QUrl server_list_endpoint(QUrl url)
 {
-  ao_app = parent;
-
-  http = new QNetworkAccessManager(this);
-  heartbeat_timer = new QTimer(this);
-  
-  QString master_config =
-      Options::getInstance().alternativeMasterserver();
-  if (!master_config.isEmpty() && QUrl(master_config).scheme().startsWith("http")) {
-    qInfo() << "using alternate master server" << master_config;
-    ms_baseurl = master_config;
+  QString path = url.path();
+  while (path.size() > 1 && path.endsWith('/')) {
+    path.chop(1);
   }
-
-  connect(heartbeat_timer, &QTimer::timeout, this, &NetworkManager::send_heartbeat);
-  heartbeat_timer->start(heartbeat_interval);
+  if (!path.endsWith(QStringLiteral("/servers"))) {
+    if (path.isEmpty()) {
+      path = '/';
+    }
+    else if (!path.endsWith('/')) {
+      path += '/';
+    }
+    path += QStringLiteral("servers");
+    url.setPath(path);
+  }
+  return url;
 }
 
-void NetworkManager::get_server_list(const std::function<void()> &cb)
+QUrl masterserver_base(QUrl url)
 {
-  QNetworkRequest req(QUrl(ms_baseurl + "/servers"));
-  req.setRawHeader("User-Agent", get_user_agent().toUtf8());
-
-  QNetworkReply *reply = http->get(req);
-  connect(reply, &QNetworkReply::finished,
-          this, std::bind(&NetworkManager::ms_request_finished, this, reply, cb));
+  QString path = url.path();
+  while (path.size() > 1 && path.endsWith('/')) {
+    path.chop(1);
+  }
+  if (path.endsWith(QStringLiteral("/servers"))) {
+    path.chop(8);
+  }
+  if (path == QStringLiteral("/")) {
+    path.clear();
+  }
+  url.setPath(path);
+  url.setQuery(QString());
+  url.setFragment(QString());
+  return url;
 }
 
-void NetworkManager::ms_request_finished(QNetworkReply *reply,
-                                         const std::function<void()> &cb)
+bool parse_server_list_response(const QByteArray &data,
+                                QVector<server_type> &server_list)
 {
-  QJsonDocument json = QJsonDocument::fromJson(reply->readAll());
-  if (json.isNull()) {
-    qCritical().noquote() << "Invalid JSON response from" << reply->url();
-    reply->deleteLater();
-    return;
+  server_list.clear();
+  const QJsonDocument json = QJsonDocument::fromJson(data);
+  if (!json.isArray()) {
+    qWarning() << "Invalid JSON server list response";
+    return false;
   }
 
-  qDebug().noquote() << "Got valid response from" << reply->url();
-
-  QVector<server_type> server_list;
-  const auto jsonEntries = json.array();
-  for (const auto &entryRef : jsonEntries) {
+  for (const auto &entryRef : json.array()) {
     const auto entry = entryRef.toObject();
     server_type server;
     server.ip = entry["ip"].toString();
     server.name = entry["name"].toString();
-    server.desc = entry["description"].toString(tr("No description provided."));
+    server.desc = entry["description"].toString(QObject::tr("No description provided."));
     server.players = entry["players"].toInt(-1);
     if (entry["ws_port"].isDouble()) {
       server.socket_type = WEBSOCKETS;
@@ -70,14 +81,160 @@ void NetworkManager::ms_request_finished(QNetworkReply *reply,
       server.port = entry["port"].toInt();
     }
     if (server.port != 0) {
-        server_list.append(server);
+      server_list.append(server);
     }
   }
-  ao_app->set_server_list(server_list);
+  return true;
+}
 
-  cb();
+struct ServerListFetchState {
+  QVector<server_list_source> sources;
+  QVector<QVector<server_type>> results;
+  int remaining = 0;
+  bool any_success = false;
+  std::function<void()> callback;
+};
+} // namespace
 
-  reply->deleteLater();
+NetworkManager::NetworkManager(AOApplication *parent) : QObject(parent)
+{
+  ao_app = parent;
+
+  http = new QNetworkAccessManager(this);
+  heartbeat_timer = new QTimer(this);
+
+  QVector<server_list_source> sources =
+      Options::getInstance().serverListSources();
+  if (!sources.isEmpty()) {
+    ms_baseurl = masterserver_base(sources.first().url).toString();
+    qInfo() << "using primary server list for master requests" << ms_baseurl;
+  }
+
+  connect(heartbeat_timer, &QTimer::timeout, this, &NetworkManager::send_heartbeat);
+  heartbeat_timer->start(heartbeat_interval);
+
+  liveness_timer = new QTimer(this);
+  liveness_timer->setInterval(kHeartbeatMs);
+  connect(liveness_timer, &QTimer::timeout, this,
+          &NetworkManager::send_liveness_probe);
+
+  liveness_deadline = new QTimer(this);
+  liveness_deadline->setSingleShot(true);
+  liveness_deadline->setInterval(kProbeTimeoutMs);
+  connect(liveness_deadline, &QTimer::timeout, this,
+          &NetworkManager::on_liveness_deadline);
+
+  // The AO handshake is complete once the server sends FL. Starting the
+  // monitor there avoids probing before the connection is usable.
+  connect(this, &NetworkManager::server_ready, this,
+          &NetworkManager::start_liveness_monitor);
+
+  // After a suspend or a long freeze the monotonic timers did not advance, so
+  // do not wait for the next scheduled tick to discover a dead link.
+  connect(qApp, &QGuiApplication::applicationStateChanged, this,
+          [this](Qt::ApplicationState state) {
+            if (state != Qt::ApplicationActive || !connected)
+              return;
+            const qint64 now = QDateTime::currentMSecsSinceEpoch();
+            if (last_inbound_wall_ms > 0 &&
+                now - last_inbound_wall_ms > kHeartbeatMs + kProbeTimeoutMs) {
+              qInfo() << "application resumed after a gap, probing connection";
+              probe_connection(true);
+            }
+          });
+}
+
+void NetworkManager::get_server_list(const std::function<void()> &cb)
+{
+  QVector<server_list_source> sources = Options::getInstance().serverListSources();
+
+  QVector<server_list_source> valid_sources;
+  for (const server_list_source &source : sources) {
+    if (source.url.isValid()) {
+      valid_sources.append(source);
+    }
+  }
+  if (valid_sources.isEmpty()) {
+    server_list_source fallback;
+    fallback.label = tr("Default");
+    fallback.url = QUrl(ms_baseurl);
+    valid_sources.append(fallback);
+  }
+
+  const quint64 request_id = ++server_list_request_id;
+  auto state = std::make_shared<ServerListFetchState>();
+  state->sources = valid_sources;
+  state->results.resize(valid_sources.size());
+  state->remaining = valid_sources.size();
+  state->callback = cb;
+
+  for (int i = 0; i < valid_sources.size(); ++i) {
+    const QUrl url = server_list_endpoint(valid_sources.at(i).url);
+    QNetworkRequest req(url);
+    req.setRawHeader("User-Agent", get_user_agent().toUtf8());
+
+    QNetworkReply *reply = http->get(req);
+    connect(reply, &QNetworkReply::finished, this,
+            [this, reply, state, i, request_id] {
+              const QByteArray data = reply->readAll();
+              if (reply->error() != QNetworkReply::NoError) {
+                qWarning().noquote()
+                    << "Server list" << state->sources.at(i).label
+                    << "failed:" << reply->errorString();
+              }
+              else {
+                qDebug().noquote() << "Got server list from" << reply->url();
+                QVector<server_type> parsed;
+                if (parse_server_list_response(data, parsed)) {
+                  state->results[i] = std::move(parsed);
+                  state->any_success = true;
+                }
+              }
+              reply->deleteLater();
+
+              if (--state->remaining > 0) {
+                return;
+              }
+              if (request_id != server_list_request_id) {
+                return;
+              }
+
+              if (!state->any_success) {
+                qWarning() << "No server lists could be fetched; keeping the "
+                              "existing list";
+                state->callback();
+                return;
+              }
+
+              QVector<server_type> merged;
+              QHash<QString, int> index_by_key;
+              for (int source_index = 0;
+                   source_index < state->results.size(); ++source_index) {
+                const QString &label = state->sources.at(source_index).label;
+                for (server_type server : state->results.at(source_index)) {
+                  const QString key = server_endpoint_key(server);
+                  const auto it = index_by_key.constFind(key);
+                  if (it == index_by_key.cend()) {
+                    if (!server.sources.contains(label)) {
+                      server.sources.append(label);
+                    }
+                    index_by_key.insert(key, merged.size());
+                    merged.append(server);
+                  }
+                  else {
+                    server_type &existing = merged[it.value()];
+                    if (!existing.sources.contains(label)) {
+                      existing.sources.append(label);
+                    }
+                    existing.players = qMax(existing.players, server.players);
+                  }
+                }
+              }
+
+              ao_app->set_server_list(merged);
+              state->callback();
+            });
+  }
 }
 
 void NetworkManager::send_heartbeat()
@@ -147,7 +304,21 @@ void NetworkManager::request_document(MSDocumentType document_type,
 
 void NetworkManager::connect_to_server(server_type p_server)
 {
+  if (!ao_app->ensureValidTheme()) {
+    ao_app->promptMissingThemes();
+    Q_EMIT server_connected(false);
+    return;
+  }
+
   disconnect_from_server();
+
+  // A new attempt starts a fresh notification scope. disconnect_from_server()
+  // set intentional_disconnect so any late signal from the previous socket is
+  // ignored.
+  intentional_disconnect = false;
+  disconnect_notice_shown = false;
+  send_failure_reported = false;
+  reset_connection_state();
 
   qInfo().nospace().noquote() << "connecting to " << p_server.ip << ":"
                               << p_server.port;
@@ -157,51 +328,99 @@ void NetworkManager::connect_to_server(server_type p_server)
   default:
     p_server.socket_type = TCP;
     [[fallthrough]];
-  case TCP:
+  case TCP: {
     qInfo() << "using TCP backend";
-    server_socket.tcp = new QTcpSocket(this);
+    QTcpSocket *socket = new QTcpSocket(this);
+    server_socket.tcp = socket;
+    active_connection_type = TCP;
 
-    connect(server_socket.tcp, &QAbstractSocket::connected, this, [this] {
+    connect(socket, &QAbstractSocket::connected, this, [this, socket] {
+      if (socket != server_socket.tcp)
+        return;
       qDebug() << "established connection to server";
       established_connection = true;
       Q_EMIT server_connected(established_connection);
     });
-    connect(server_socket.tcp, &QIODevice::readyRead, this, [this] {
-      handle_server_packet(QString::fromUtf8(server_socket.tcp->readAll()));
+    connect(socket, &QIODevice::readyRead, this, [this, socket] {
+      if (socket != server_socket.tcp)
+        return;
+      tcp_buffer += socket->readAll();
+      if (tcp_buffer.size() > kMaxTcpBufferBytes) {
+        qWarning() << "dropping oversized TCP buffer without packet terminator";
+        tcp_buffer.clear();
+        return;
+      }
+      // Decode only complete packets so a multi-byte UTF-8 character split
+      // across reads is not corrupted.
+      int terminator = tcp_buffer.indexOf('%');
+      while (terminator != -1) {
+        const QByteArray packet = tcp_buffer.left(terminator + 1);
+        tcp_buffer.remove(0, terminator + 1);
+        handle_server_packet(QString::fromUtf8(packet));
+        terminator = tcp_buffer.indexOf('%');
+      }
     });
-    connect(server_socket.tcp, &QAbstractSocket::disconnected, ao_app,
-            &AOApplication::server_disconnected);
-#if QT_VERSION < QT_VERSION_CHECK(5, 15, 0)
-    connect(server_socket.tcp, QOverload<QAbstractSocket::SocketError>::of(&QAbstractSocket::error), this, [this] {
-#else
-    connect(server_socket.tcp, &QAbstractSocket::errorOccurred, this, [this] {
-#endif
-      qCritical() << "TCP socket error:" << server_socket.tcp->errorString();
-      established_connection = false;
-      Q_EMIT server_connected(established_connection);
+    connect(socket, &QAbstractSocket::disconnected, this, [this, socket] {
+      if (socket != server_socket.tcp)
+        return;
+      on_transport_disconnected();
     });
+    connect(socket, &QAbstractSocket::errorOccurred, this,
+            [this, socket](QAbstractSocket::SocketError) {
+              if (socket != server_socket.tcp)
+                return;
+              const QString error = socket->errorString();
+              qCritical() << "TCP socket error:" << error;
+              if (!established_connection) {
+                established_connection = false;
+                Q_EMIT server_connected(false);
+              }
+              handle_connection_lost(tr("Connection error: %1").arg(error));
+            });
 
-    server_socket.tcp->connectToHost(p_server.ip, p_server.port);
+    socket->connectToHost(p_server.ip, p_server.port);
     break;
-  case WEBSOCKETS:
+  }
+  case WEBSOCKETS: {
     qInfo() << "using WebSockets backend";
-    server_socket.ws = new QWebSocket(QString(), QWebSocketProtocol::VersionLatest, this);
+    QWebSocket *socket = new QWebSocket(
+        QString(), QWebSocketProtocol::VersionLatest, this);
+    server_socket.ws = socket;
+    active_connection_type = WEBSOCKETS;
 
-    connect(server_socket.ws, &QWebSocket::connected, this, [this] {
+    connect(socket, &QWebSocket::connected, this, [this, socket] {
+      if (socket != server_socket.ws)
+        return;
       qDebug() << "established connection to server";
       established_connection = true;
       Q_EMIT server_connected(established_connection);
     });
-    connect(server_socket.ws, &QWebSocket::textMessageReceived, this,
+    connect(socket, &QWebSocket::textMessageReceived, this,
             &NetworkManager::handle_server_packet);
-    connect(server_socket.ws, &QWebSocket::disconnected, ao_app,
-            &AOApplication::server_disconnected);
-    connect(server_socket.ws, QOverload<QAbstractSocket::SocketError>::of(&QWebSocket::error),
-            this, [this] {
-      qCritical() << "WebSockets error:" << server_socket.ws->errorString();
-      established_connection = false;
-      Q_EMIT server_connected(established_connection);
+    connect(socket, &QWebSocket::pong, this,
+            [this, socket](quint64, const QByteArray &) {
+              if (socket != server_socket.ws)
+                return;
+              last_inbound_wall_ms = QDateTime::currentMSecsSinceEpoch();
+              on_check_received();
+            });
+    connect(socket, &QWebSocket::disconnected, this, [this, socket] {
+      if (socket != server_socket.ws)
+        return;
+      on_transport_disconnected();
     });
+    connect(socket, &QWebSocket::errorOccurred, this,
+            [this, socket](QAbstractSocket::SocketError) {
+              if (socket != server_socket.ws)
+                return;
+              const QString error = socket->errorString();
+              qCritical() << "WebSockets error:" << error;
+              if (!established_connection) {
+                established_connection = false;
+                Q_EMIT server_connected(false);
+              }
+              handle_connection_lost(tr("Connection error: %1").arg(error));
+            });
 
     QUrl url;
     url.setScheme("ws");
@@ -209,42 +428,241 @@ void NetworkManager::connect_to_server(server_type p_server)
     url.setPort(p_server.port);
     QNetworkRequest req(url);
     req.setHeader(QNetworkRequest::UserAgentHeader, get_user_agent());
-    server_socket.ws->open(req);
+    socket->open(req);
     break;
+  }
   }
 
   connected = true;
-  active_connection_type = p_server.socket_type;
 }
 
 void NetworkManager::join_to_server()
 {
+    if (!ao_app->ensureValidTheme()) {
+      ao_app->promptMissingThemes();
+      return;
+    }
+
     // make sure to clear our subtheme so previously joined server doesn't affect it
     Options::getInstance().setServerSubTheme(QString());
     ship_server_packet(AOPacket("askchaa").to_string());
 }
 
+bool NetworkManager::is_connection_active() const
+{
+  switch (active_connection_type) {
+  case TCP:
+    return server_socket.tcp != nullptr &&
+           server_socket.tcp->state() == QAbstractSocket::ConnectedState;
+  case WEBSOCKETS:
+    return server_socket.ws != nullptr &&
+           server_socket.ws->state() == QAbstractSocket::ConnectedState;
+  }
+  return false;
+}
+
+void NetworkManager::reset_connection_state()
+{
+  stop_liveness_monitor();
+  partial_packet = false;
+  temp_packet.clear();
+  tcp_buffer.clear();
+  probe_outstanding = false;
+  server_supports_check = false;
+  last_inbound_wall_ms = 0;
+  last_latency_ms = -1;
+  send_failure_reported = false;
+  connected = false;
+  established_connection = false;
+}
+
+void NetworkManager::start_liveness_monitor()
+{
+  if (!connected || !is_connection_active())
+    return;
+
+  // A (re)handshake starts without knowing whether this server answers CH.
+  server_supports_check = false;
+  probe_outstanding = false;
+  liveness_deadline->stop();
+  last_inbound_wall_ms = QDateTime::currentMSecsSinceEpoch();
+  liveness_timer->start(kHeartbeatMs);
+  qInfo() << "connection liveness monitor started";
+}
+
+void NetworkManager::stop_liveness_monitor()
+{
+  if (liveness_timer)
+    liveness_timer->stop();
+  if (liveness_deadline)
+    liveness_deadline->stop();
+  probe_outstanding = false;
+}
+
+void NetworkManager::probe_connection(bool force)
+{
+  if (!connected || !is_connection_active())
+    return;
+
+  if (probe_outstanding && !force)
+    return;
+
+  const bool use_ws_ping = active_connection_type == WEBSOCKETS;
+  if (!use_ws_ping && !server_supports_check) {
+    // Still send CH so servers that use it as a keepalive (e.g. tsuserver3
+    // forks) do not drop us, but do not arm a deadline until we have seen a
+    // CHECK reply. The bundled demo server never implements CH.
+    ship_server_packet(
+        AOPacket("CH", {QString::number(character_id)}).to_string());
+    return;
+  }
+
+  probe_outstanding = true;
+  liveness_ping_timer.start();
+  liveness_deadline->start(kProbeTimeoutMs);
+
+  ship_server_packet(
+      AOPacket("CH", {QString::number(character_id)}).to_string());
+
+  if (use_ws_ping) {
+    server_socket.ws->ping(
+        QByteArray::number(QDateTime::currentMSecsSinceEpoch()));
+  }
+}
+
+void NetworkManager::send_liveness_probe()
+{
+  probe_connection(false);
+}
+
+void NetworkManager::on_liveness_deadline()
+{
+  if (!probe_outstanding)
+    return;
+
+  qWarning() << "connection liveness probe timed out";
+  handle_connection_lost(tr("Connection timed out."));
+}
+
+void NetworkManager::on_check_received()
+{
+  server_supports_check = true;
+  if (!probe_outstanding)
+    return;
+
+  last_latency_ms = liveness_ping_timer.elapsed();
+  probe_outstanding = false;
+  liveness_deadline->stop();
+}
+
+void NetworkManager::on_transport_disconnected()
+{
+  const bool should_notify = established_connection &&
+                             !intentional_disconnect &&
+                             !disconnect_notice_shown;
+
+  stop_liveness_monitor();
+  connected = false;
+  established_connection = false;
+  partial_packet = false;
+  temp_packet.clear();
+  tcp_buffer.clear();
+
+  if (active_connection_type == TCP && server_socket.tcp) {
+    server_socket.tcp->deleteLater();
+    server_socket.tcp = nullptr;
+  } else if (active_connection_type == WEBSOCKETS && server_socket.ws) {
+    server_socket.ws->deleteLater();
+    server_socket.ws = nullptr;
+  }
+
+  if (should_notify) {
+    disconnect_notice_shown = true;
+    Q_EMIT server_connected(false);
+    Q_EMIT connectionLost(tr("Disconnected from server."));
+  }
+}
+
+void NetworkManager::handle_connection_lost(const QString &reason)
+{
+  if (disconnect_notice_shown) {
+    reset_connection_state();
+    return;
+  }
+
+  const bool should_notify =
+      established_connection && !intentional_disconnect;
+  disconnect_notice_shown = true;
+
+  stop_liveness_monitor();
+  connected = false;
+  established_connection = false;
+  partial_packet = false;
+  temp_packet.clear();
+  tcp_buffer.clear();
+
+  if (active_connection_type == TCP && server_socket.tcp) {
+    QTcpSocket *socket = server_socket.tcp;
+    server_socket.tcp = nullptr;
+    socket->abort();
+    socket->deleteLater();
+  } else if (active_connection_type == WEBSOCKETS && server_socket.ws) {
+    QWebSocket *socket = server_socket.ws;
+    server_socket.ws = nullptr;
+    socket->abort();
+    socket->deleteLater();
+  }
+
+  if (should_notify) {
+    qWarning().noquote() << "connection lost:" << reason;
+    Q_EMIT server_connected(false);
+    Q_EMIT connectionLost(reason);
+  } else {
+    qInfo().noquote() << "connection closed:" << reason;
+  }
+}
+
 void NetworkManager::disconnect_from_server()
 {
-  if (!connected)
-    return;
+  intentional_disconnect = true;
+  stop_liveness_monitor();
+  connected = false;
+  established_connection = false;
+  partial_packet = false;
+  temp_packet.clear();
+  tcp_buffer.clear();
 
   switch (active_connection_type) {
   case TCP:
-    server_socket.tcp->close();
-    server_socket.tcp->deleteLater();
+    if (server_socket.tcp) {
+      QTcpSocket *socket = server_socket.tcp;
+      server_socket.tcp = nullptr;
+      socket->close();
+      socket->deleteLater();
+    }
     break;
   case WEBSOCKETS:
-    server_socket.ws->close(QWebSocketProtocol::CloseCodeGoingAway);
-    server_socket.ws->deleteLater();
+    if (server_socket.ws) {
+      QWebSocket *socket = server_socket.ws;
+      server_socket.ws = nullptr;
+      socket->close(QWebSocketProtocol::CloseCodeGoingAway);
+      socket->deleteLater();
+    }
     break;
   }
-
-  connected = false;
 }
 
 void NetworkManager::ship_server_packet(QString p_packet)
 {
+  if (!is_connection_active()) {
+    qWarning() << "dropping packet because the socket is not connected";
+    if (!send_failure_reported) {
+      send_failure_reported = true;
+      Q_EMIT packetSendFailed();
+    }
+    return;
+  }
+
   switch (active_connection_type) {
   case TCP:
     server_socket.tcp->write(p_packet.toUtf8());
@@ -257,6 +675,8 @@ void NetworkManager::ship_server_packet(QString p_packet)
 
 void NetworkManager::handle_server_packet(const QString& p_data)
 {
+  last_inbound_wall_ms = QDateTime::currentMSecsSinceEpoch();
+
   QString in_data = p_data;
 
   if (!p_data.endsWith("%")) {
@@ -295,6 +715,12 @@ void NetworkManager::handle_server_packet(const QString& p_data)
     }
     // Take the first arg as the command
     QString command = f_contents.takeFirst();
+
+    // Liveness bookkeeping must happen before the packet is dispatched,
+    // because the courtroom may not exist yet during the handshake.
+    if (command == "CHECK")
+      on_check_received();
+
     // The rest is contents of the packet
     AOPacket *f_packet = new AOPacket(command, f_contents);
     // Ship it to the server!

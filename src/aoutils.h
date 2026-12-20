@@ -1,6 +1,7 @@
 #ifndef AOUTILS_H
 #define AOUTILS_H
 
+#include <QRegularExpression>
 #include <QSettings>
 
 namespace AOUtils
@@ -10,6 +11,11 @@ namespace AOUtils
  * @param QSettings object reference of the old effects.ini
  */
 void migrateEffects(QSettings &p_fileName);
+
+/**
+ * @brief Returns the regular expression used to find http(s) links in text.
+ */
+const QRegularExpression &urlRegex();
 };
 
 #endif // AOUTILS_H

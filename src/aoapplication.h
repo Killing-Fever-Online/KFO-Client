@@ -40,6 +40,7 @@ class WebCache;
 class MountManager;
 class PackageInstaller;
 class ArchiveDropHandler;
+class DemoControlWindow;
 
 class VPath : QString {
   using QString::QString;
@@ -76,6 +77,15 @@ public:
 
   MountManager *mounts() const { return m_mounts; }
 
+  /// Names of every theme folder (or theme .rcc) available in the base and
+  /// mounted packages.
+  QStringList availableThemes() const;
+  /// Makes sure the configured theme exists, falling back to "default" (or the
+  /// first available theme). Returns false when no theme could be found.
+  bool ensureValidTheme();
+  /// Explains that joining is blocked and offers to download the theme pack.
+  void promptMissingThemes(QWidget *parent = nullptr);
+
   QFont default_font;
 
   bool lobby_constructed = false;
@@ -93,6 +103,7 @@ public:
 
   void call_settings_menu(int initial_tab);
   void call_announce_menu(Courtroom *court);
+  void show_demo_controls();
 
   qint64 latency = 0;
   QString window_title;
@@ -126,6 +137,7 @@ public:
   int client_id = 0;
 
   QString server_software = "";
+  bool demo_mode = false;
 
   int char_list_size = 0;
   int loaded_chars = 0;
@@ -200,6 +212,10 @@ public:
   void invalidate_lookup_cache();
   QString lowercasePath(const QString &path);
   QString urlEncodePath(const QString &path);
+  /// Drops cached resolutions for a single VPath (all suffix variants) and the
+  /// directory listings used for case-sensitive resolution. Unlike
+  /// invalidate_lookup_cache(), this leaves parsed INI data alone.
+  void invalidate_cached_path(const VPath &vpath);
 
   ////// Functions for reading and writing files //////
   // Implementations file_functions.cpp
@@ -421,10 +437,11 @@ public:
 
   QElapsedTimer demo_timer;
   DemoServer* demo_server = nullptr;
+  DemoControlWindow *demo_controls = nullptr;
 
 private:
   const QString GENERATION = "KFO";
-  const QString VERSION_STATUS = "Beta 6"; // Release, RC, Beta
+  const QString VERSION_STATUS = "Beta 8"; // Release, RC, Beta
   const int RELEASE = 2;
   const int MAJOR_VERSION = 10;
   const int MINOR_VERSION = 1;
@@ -461,14 +478,15 @@ private:
   ArchiveDropHandler *m_archive_drop_handler = nullptr;
 
   QVector<server_type> server_list;
-  QHash<uint, QString> asset_lookup_cache;
-  QHash<uint, QString> dir_listing_cache;
-  QSet<uint> dir_listing_exist_cache;
+  QHash<QString, QString> asset_lookup_cache;
+  QSet<QString> asset_missing_cache;
+  QHash<QString, QString> dir_listing_cache;
+  QSet<QString> dir_listing_exist_cache;
 
   bool m_reconnecting = false;
 
 public slots:
-  void server_disconnected();
+  void server_disconnected(const QString &reason = QString());
   void loading_cancelled();
 
 signals:

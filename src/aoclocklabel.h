@@ -17,6 +17,7 @@ public:
   void set(qint64 msecs, bool update_text = false);
   void pause();
   void stop();
+  void reset();
   void set_format(QString formatting, qint64 timer_value);
   void set_interval(qint64 timer_interval);
   void skip(qint64 msecs);
