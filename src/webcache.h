@@ -23,14 +23,16 @@ public:
                         const QStringList &suffixes = {""}) const;
   QString requestAsset(AssetClass assetClass, const QString &relativePath);
   QString requestExact(const QString &relativePath);
-  void requestDirectory(const QString &relativePath);
+  // maxFiles <= 0 disables the entry cap for large asset directories.
+  // Returns true when the request is started or already pending.
+  bool requestDirectory(const QString &relativePath, int maxFiles = 256);
   QString requestUrl(const QString &remoteUrl);
   QString cachedUrlPath(const QString &remoteUrl) const;
 
   bool remoteAssetsActive() const;
   void clearCache();
   qint64 getCacheSize() const;
-  int pendingDownloads() const;
+  int pendingDownloads(const QString &excludedPrefix = {}) const;
   bool fetchExtensions();
 
 signals:

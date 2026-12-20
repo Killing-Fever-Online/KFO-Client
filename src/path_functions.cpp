@@ -6,6 +6,7 @@
 #include "webcache.h"
 
 #include <QDir>
+#include <QFileInfo>
 #include <QRegularExpression>
 #include <QSet>
 #include <QStandardPaths>
@@ -287,6 +288,42 @@ QVector<VPath> AOApplication::get_pos_paths(const QString &pos, bool desk)
 VPath AOApplication::get_evidence_path(QString p_file)
 {
   return VPath("evidence/" + p_file);
+}
+
+QString AOApplication::get_evidence_image_path(const QString &p_file,
+                                                QString *pendingPath)
+{
+  if (pendingPath != nullptr)
+  {
+    pendingPath->clear();
+  }
+  if (p_file.isEmpty())
+  {
+    return {};
+  }
+
+  // Evidence buttons also accept an already-resolved absolute local path.
+  if (QFileInfo(p_file).isAbsolute())
+  {
+    return file_exists(p_file) ? p_file : QString{};
+  }
+
+  const VPath evidence_path = get_evidence_path(p_file);
+  QString resolved = get_real_path(evidence_path);
+  if (!resolved.isEmpty() || !webcache()->remoteAssetsActive())
+  {
+    return resolved;
+  }
+
+  const QString pending = webcache()->requestExact(evidence_path.toQString());
+  if (pendingPath != nullptr)
+  {
+    *pendingPath = pending;
+  }
+
+  // requestExact returns an empty path for an already-cached file as well as
+  // for a failed request. Re-resolve so cached images remain usable.
+  return get_real_path(evidence_path);
 }
 
 QVector<VPath> AOApplication::get_asset_paths(QString p_element, QString p_theme, QString p_subtheme, QString p_default_theme, QString p_misc, QString p_character, QString p_placeholder)

@@ -3340,7 +3340,7 @@ void Courtroom::do_effect(QString fx_path, QString fx_sound, QString p_char,
 
   QString effect = ao_app->get_effect(fx_path, p_char, p_folder);
   if (effect == "") {
-    if (ao_app->webcache()->pendingDownloads() == 0)
+    if (ao_app->webcache()->pendingDownloads(QStringLiteral("evidence/")) == 0)
     {
       m_pending_fx_path.clear();
     }
@@ -3419,7 +3419,7 @@ void Courtroom::do_effect(QString fx_path, QString fx_sound, QString p_char,
   ui_vp_effect->set_max_duration(max_duration);
   if (!Options::getInstance().effectsEnabled())
   {
-    if (ao_app->webcache()->pendingDownloads() == 0)
+    if (ao_app->webcache()->pendingDownloads(QStringLiteral("evidence/")) == 0)
     {
       if (fx_sound != "")
       {
@@ -3429,7 +3429,7 @@ void Courtroom::do_effect(QString fx_path, QString fx_sound, QString p_char,
     }
     return;
   }
-  if (ao_app->webcache()->pendingDownloads() > 0)
+  if (ao_app->webcache()->pendingDownloads(QStringLiteral("evidence/")) > 0)
   {
     return;
   }
@@ -7357,7 +7357,7 @@ void Courtroom::on_webcache_file_downloaded(const QString &relativePath)
   // background downloads, and a completed background can let the message unpack.
   if (prefetch_pending_chatmessage_assets())
     return;
-  if (ao_app->webcache()->pendingDownloads() > 0)
+  if (ao_app->webcache()->pendingDownloads(QStringLiteral("evidence/")) > 0)
     return;
 
   // Process the finalized chat message (we ran out of pending downloads)
@@ -7402,7 +7402,7 @@ void Courtroom::on_webcache_download_failed(const QString &relativePath)
   // background names, and a failed candidate can let the message unpack.
   if (prefetch_pending_chatmessage_assets())
     return;
-  if (ao_app->webcache()->pendingDownloads() > 0)
+  if (ao_app->webcache()->pendingDownloads(QStringLiteral("evidence/")) > 0)
     return;
 
   // Process the finalized chat message (we ran out of pending downloads)

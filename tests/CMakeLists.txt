@@ -20,3 +20,13 @@ target_include_directories(tst_assetformats PRIVATE ../src)
 target_link_libraries(tst_assetformats PRIVATE Qt6::Core Qt6::Test)
 
 add_test(NAME tst_assetformats COMMAND tst_assetformats)
+
+qt_add_executable(tst_evidenceimageutils
+  tst_evidenceimageutils.cpp
+  ../src/evidenceimageutils.h
+)
+
+target_include_directories(tst_evidenceimageutils PRIVATE ../src)
+target_link_libraries(tst_evidenceimageutils PRIVATE Qt6::Core Qt6::Test)
+
+add_test(NAME tst_evidenceimageutils COMMAND tst_evidenceimageutils)

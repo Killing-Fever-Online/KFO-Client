@@ -1,5 +1,5 @@
 #include "courtroom.h"
-#include "mount_manager.h"
+#include "aoevidencepicker.h"
 #include "options.h"
 
 void Courtroom::initialize_evidence()
@@ -53,6 +53,7 @@ void Courtroom::initialize_evidence()
   ui_evidence_image_button = new AOButton(ui_evidence_overlay, ao_app);
   ui_evidence_image_button->setText(tr("Choose.."));
   ui_evidence_image_button->setObjectName("ui_evidence_image_button");
+  ui_evidence_picker = new AOEvidencePicker(ao_app, this);
   ui_evidence_x = new AOButton(ui_evidence_overlay, ao_app);
   ui_evidence_x->setToolTip(
       tr("Close the evidence display/editing overlay.\n"
@@ -409,34 +410,11 @@ void Courtroom::on_evidence_image_name_edited()
 
 void Courtroom::on_evidence_image_button_clicked()
 {
-  QDir dir(get_base_path() + "/evidence/");
-  QFileDialog dialog(this);
-  dialog.setFileMode(QFileDialog::ExistingFile);
-  dialog.setNameFilter(tr("Images (*.png)"));
-  dialog.setViewMode(QFileDialog::List);
-  dialog.setDirectory(dir);
-
-  QStringList filenames;
-
-  if (dialog.exec())
-    filenames = dialog.selectedFiles();
-
-  if (filenames.size() != 1)
-    return;
-
-  QString filename = filenames.at(0);
-  QStringList bases = ao_app->mounts()->resolvedMountPaths();
-  bases.prepend(get_base_path());
-  for (const QString &base : bases) {
-    QDir baseDir(base);
-    if (filename.startsWith(baseDir.absolutePath() + "/")) {
-      dir.setPath(baseDir.absolutePath() + "/evidence");
-      break;
-    }
+  if (ui_evidence_picker->choose() == QDialog::Accepted)
+  {
+    ui_evidence_image_name->setText(ui_evidence_picker->selectedImage());
+    on_evidence_image_name_edited();
   }
-  filename = dir.relativeFilePath(filename);
-  ui_evidence_image_name->setText(filename);
-  on_evidence_image_name_edited();
 }
 
 void Courtroom::on_evidence_clicked(int p_id)

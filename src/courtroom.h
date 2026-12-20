@@ -79,6 +79,7 @@
 #include <stack>
 
 class AOApplication;
+class AOEvidencePicker;
 
 class Courtroom : public QMainWindow {
   Q_OBJECT
@@ -933,6 +934,7 @@ private:
   QLineEdit *ui_evidence_image_name;
   AOLineEditFilter *ui_evidence_image_name_filter;
   AOButton *ui_evidence_image_button;
+  AOEvidencePicker *ui_evidence_picker = nullptr;
   AOButton *ui_evidence_x;
   AOButton *ui_evidence_ok;
   AOButton *ui_evidence_switch;

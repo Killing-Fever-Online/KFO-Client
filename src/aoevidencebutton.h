@@ -30,6 +30,11 @@ private:
   AOImage *ui_selector;
 
   int m_id = 0;
+  QString m_image;
+  QString m_download_path;
+
+  void set_webpath(const QString &relativePath);
+  void set_image_path(const QString &imagePath);
 
 protected:
 #if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)

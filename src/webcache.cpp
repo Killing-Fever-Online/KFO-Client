@@ -25,6 +25,8 @@ const auto relativePathAttribute =
     static_cast<QNetworkRequest::Attribute>(QNetworkRequest::User + 1);
 const auto generationAttribute =
     static_cast<QNetworkRequest::Attribute>(QNetworkRequest::User + 2);
+const auto directoryLimitAttribute =
+    static_cast<QNetworkRequest::Attribute>(QNetworkRequest::User + 3);
 
 QString withTrailingSlash(QString path)
 {
@@ -63,9 +65,17 @@ bool WebCache::remoteAssetsActive() const
   return Options::getInstance().webcacheEnabled() && !ao_app->asset_url.isEmpty();
 }
 
-int WebCache::pendingDownloads() const
+int WebCache::pendingDownloads(const QString &excludedPrefix) const
 {
-  return m_pending_downloads.size();
+  int count = 0;
+  for (const QString &path : m_pending_downloads)
+  {
+    if (excludedPrefix.isEmpty() || !path.startsWith(excludedPrefix))
+    {
+      ++count;
+    }
+  }
+  return count;
 }
 
 QString WebCache::cacheSubdir() const
@@ -211,12 +221,14 @@ QString WebCache::requestExact(const QString &relativePath)
   return lowerPath;
 }
 
-void WebCache::requestDirectory(const QString &relativePath)
+bool WebCache::requestDirectory(const QString &relativePath, int maxFiles)
 {
   const QString basePath = normalizeRelativePath(relativePath);
-  if (!remoteAssetsActive() || basePath.isEmpty() || cacheSubdir().isEmpty()
-      || m_pending_directories.contains(basePath)) {
-    return;
+  if (!remoteAssetsActive() || basePath.isEmpty() || cacheSubdir().isEmpty()) {
+    return false;
+  }
+  if (m_pending_directories.contains(basePath)) {
+    return true;
   }
 
   const QString remoteUrl = withTrailingSlash(ao_app->asset_url)
@@ -224,7 +236,7 @@ void WebCache::requestDirectory(const QString &relativePath)
   const QUrl url(remoteUrl);
   if (!url.isValid() || url.host().isEmpty()
       || (url.scheme() != "http" && url.scheme() != "https")) {
-    return;
+    return false;
   }
 
   QNetworkRequest request{url};
@@ -232,6 +244,7 @@ void WebCache::requestDirectory(const QString &relativePath)
                        QNetworkRequest::NoLessSafeRedirectPolicy);
   request.setAttribute(relativePathAttribute, basePath);
   request.setAttribute(generationAttribute, m_generation);
+  request.setAttribute(directoryLimitAttribute, maxFiles);
 
   m_pending_directories.insert(basePath);
   qDebug() << "WebCache: Fetching directory" << remoteUrl;
@@ -241,6 +254,7 @@ void WebCache::requestDirectory(const QString &relativePath)
       reply->abort();
     }
   });
+  return true;
 }
 
 void WebCache::onDirectoryFinished(QNetworkReply *reply)
@@ -279,9 +293,11 @@ void WebCache::onDirectoryFinished(QNetworkReply *reply)
       "<a\\s+[^>]*href\\s*=\\s*[\"']([^\"']+)[\"']",
       QRegularExpression::CaseInsensitiveOption);
   QRegularExpressionMatchIterator matches = expression.globalMatch(html);
+  const int maxFiles =
+      reply->request().attribute(directoryLimitAttribute).toInt();
   QStringList files;
   QSet<QString> seen;
-  while (matches.hasNext() && files.size() < 256) {
+  while (matches.hasNext() && (maxFiles <= 0 || files.size() < maxFiles)) {
     const QRegularExpressionMatch match = matches.next();
     QString filename =
         QUrl::fromPercentEncoding(match.captured(1).toUtf8()).trimmed();

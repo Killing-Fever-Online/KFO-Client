@@ -173,6 +173,10 @@ public:
   VPath get_background_path(QString p_file);
   VPath get_default_background_path(QString p_file);
   VPath get_evidence_path(QString p_file);
+  // Resolves local/base/mount files first, then the webcache. If the image is
+  // missing remotely, pendingPath receives its normalized cache path.
+  QString get_evidence_image_path(const QString &p_file,
+                                  QString *pendingPath = nullptr);
   QVector<VPath> get_asset_paths(QString p_element, QString p_theme="", QString p_subtheme="", QString p_default_theme="", QString p_misc="", QString p_character="", QString p_placeholder="");
   QString get_asset_path(QVector<VPath> pathlist);
   QString get_image_path(QVector<VPath> pathlist, bool static_image=false);
