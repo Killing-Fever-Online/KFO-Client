@@ -2,8 +2,10 @@
 #define AOEVIDENCEPICKER_H
 
 #include <QDialog>
+#include <QFutureWatcher>
 #include <QHash>
 #include <QIcon>
+#include <QImage>
 #include <QPoint>
 #include <QSet>
 #include <QStringList>
@@ -60,11 +62,13 @@ private:
   void requestRemoteDirectory();
   void queueDirectory(const QString &path);
   void enqueueThumbnail(const QString &filename);
-  void setThumbnail(const QString &filename, const QString &path);
+  void startThumbnailDecode(const QString &filename, const QString &path);
+  void completeThumbnail(const QString &filename, const QImage &image);
   void applyThumbnail(const QString &filename, const QIcon &icon);
   void markUnavailable(const QString &filename);
   void updatePageControls();
   void updateStatus();
+  int activeThumbnailJobs() const;
   QString relativePath(const QString &filename) const;
 
   static constexpr int pageSize = 48;
@@ -97,6 +101,11 @@ private:
   QSet<QString> m_failed_thumbnails;
   QHash<QString, QString> m_active_thumbnails;
   QHash<QString, QIcon> m_thumbnail_cache;
+  QHash<QString, QFutureWatcher<QImage> *> m_decode_watchers;
+  int m_retired_decode_jobs = 0;
+  QFutureWatcher<QStringList> *m_local_watcher = nullptr;
+  quint64 m_local_generation = 0;
+  quint64 m_thumbnail_generation = 0;
   QStringList m_directory_queue;
   QSet<QString> m_directory_seen;
   QString m_active_directory;

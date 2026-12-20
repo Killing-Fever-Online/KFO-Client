@@ -20,11 +20,14 @@
 #include <QListWidget>
 #include <QMenu>
 #include <QMessageBox>
+#include <QPainter>
 #include <QPalette>
 #include <QPushButton>
 #include <QShowEvent>
 #include <QSizePolicy>
+#include <QTimer>
 #include <QVBoxLayout>
+#include <QtConcurrent/QtConcurrentRun>
 
 #include <algorithm>
 #include <utility>
@@ -60,13 +63,13 @@ AOEvidencePicker::AOEvidencePicker(AOApplication *p_ao_app, QWidget *parent)
   m_list = new QListWidget(this);
   m_list->setViewMode(QListWidget::IconMode);
   m_list->setMovement(QListView::Static);
-  m_list->setResizeMode(QListView::Adjust);
+  m_list->setResizeMode(QListView::Fixed);
   m_list->setSpacing(8);
   m_list->setIconSize(QSize(96, 96));
   m_list->setGridSize(QSize(128, 136));
   m_list->setSelectionMode(QAbstractItemView::SingleSelection);
   m_list->setUniformItemSizes(true);
-  m_list->setWordWrap(true);
+  m_list->setWordWrap(false);
   m_list->setTextElideMode(Qt::ElideMiddle);
   m_list->setContextMenuPolicy(Qt::CustomContextMenu);
   layout->addWidget(m_list, 1);
@@ -182,7 +185,19 @@ void AOEvidencePicker::hideEvent(QHideEvent *event)
 int AOEvidencePicker::choose()
 {
   m_selected_image.clear();
-  prepare();
+  m_list->clear();
+  m_filtered_files.clear();
+  m_page = 0;
+  m_page_label->setText(tr("Loading evidence..."));
+  m_status->setText(tr("Loading evidence..."));
+  updateOkButton();
+  // Let the dialog paint before starting filesystem and image work.
+  QTimer::singleShot(0, this, [this]() {
+    if (isVisible())
+    {
+      prepare();
+    }
+  });
   return QDialog::exec();
 }
 
@@ -206,6 +221,9 @@ void AOEvidencePicker::prepare()
 
 void AOEvidencePicker::resetRemoteDirectory()
 {
+  ++m_thumbnail_generation;
+  m_retired_decode_jobs += static_cast<int>(m_decode_watchers.size());
+  m_decode_watchers.clear();
   m_remote_files.clear();
   m_directory_requested = false;
   m_directory_loaded = false;
@@ -223,47 +241,78 @@ void AOEvidencePicker::resetRemoteDirectory()
 
 void AOEvidencePicker::reloadLocalFiles()
 {
-  m_local_files.clear();
-  m_local_file_keys.clear();
+  // QtConcurrent::run cannot be canceled; share the active scan instead of
+  // starting duplicate filesystem walks when the dialog is reopened.
+  if (m_local_watcher != nullptr)
+  {
+    return;
+  }
+  const quint64 generation = ++m_local_generation;
   QStringList bases = ao_app->mounts()->resolvedMountPaths();
   bases.prepend(get_base_path());
   std::reverse(bases.begin(), bases.end());
 
-  QSet<QString> seen;
-  for (const QString &base : bases)
-  {
-    const QDir directory(QDir(base).absoluteFilePath(QStringLiteral("evidence")));
-    QStringList baseFiles;
-    QDirIterator iterator(directory.absolutePath(),
-                          QDir::Files | QDir::Readable,
-                          QDirIterator::Subdirectories);
-    while (iterator.hasNext())
+  auto *watcher = new QFutureWatcher<QStringList>(this);
+  m_local_watcher = watcher;
+  connect(watcher, &QFutureWatcher<QStringList>::finished, this,
+          [this, watcher, generation]() {
+            if (watcher != m_local_watcher || generation != m_local_generation)
+            {
+              return;
+            }
+            const QStringList files = watcher->result();
+            m_local_watcher = nullptr;
+            watcher->deleteLater();
+            m_local_files = files;
+            m_local_file_keys.clear();
+            for (const QString &filename : std::as_const(m_local_files))
+            {
+              m_local_file_keys.insert(filename.toLower());
+            }
+            if (isVisible())
+            {
+              rebuildFileList();
+            }
+          });
+
+  watcher->setFuture(QtConcurrent::run([bases]() -> QStringList {
+    QStringList result;
+    QSet<QString> seen;
+    for (const QString &base : bases)
     {
-      const QString absolutePath = iterator.next();
-      QString relativePath = directory.relativeFilePath(absolutePath);
-      relativePath.replace('\\', '/');
-      if (EvidenceImageUtils::isImageFile(relativePath))
+      const QDir directory(QDir(base).absoluteFilePath(QStringLiteral("evidence")));
+      QStringList baseFiles;
+      QDirIterator iterator(directory.absolutePath(),
+                            QDir::Files | QDir::Readable,
+                            QDirIterator::Subdirectories);
+      while (iterator.hasNext())
       {
-        baseFiles.append(relativePath);
+        const QString absolutePath = iterator.next();
+        QString relativePath = directory.relativeFilePath(absolutePath);
+        relativePath.replace('\\', '/');
+        if (EvidenceImageUtils::isImageFile(relativePath))
+        {
+          baseFiles.append(relativePath);
+        }
+      }
+      std::sort(baseFiles.begin(), baseFiles.end(),
+                [](const QString &left, const QString &right) {
+                  const int comparison = left.compare(right, Qt::CaseInsensitive);
+                  return comparison == 0 ? left < right : comparison < 0;
+                });
+      for (const QString &relativePath : std::as_const(baseFiles))
+      {
+        const QString key = relativePath.toLower();
+        if (seen.contains(key))
+        {
+          continue;
+        }
+        seen.insert(key);
+        result.append(relativePath);
       }
     }
-    std::sort(baseFiles.begin(), baseFiles.end(),
-              [](const QString &left, const QString &right) {
-                const int comparison = left.compare(right, Qt::CaseInsensitive);
-                return comparison == 0 ? left < right : comparison < 0;
-              });
-    for (const QString &relativePath : std::as_const(baseFiles))
-    {
-      const QString key = relativePath.toLower();
-      if (seen.contains(key))
-      {
-        continue;
-      }
-      seen.insert(key);
-      m_local_files.append(relativePath);
-      m_local_file_keys.insert(key);
-    }
-  }
+    return result;
+  }));
 }
 
 void AOEvidencePicker::rebuildFileList()
@@ -283,6 +332,7 @@ void AOEvidencePicker::filterFiles()
   m_filtered_files = EvidenceImageUtils::filterByName(m_files, m_search->text());
   m_page = 0;
   rebuildPage();
+  updateStatus();
 }
 
 
@@ -449,7 +499,9 @@ void AOEvidencePicker::updateStatus()
   }
   else
   {
-    m_status->setText(tr("%1 evidence images available.").arg(m_files.size()));
+    m_status->setText(tr("%1 of %2 evidence images shown.")
+                   .arg(m_filtered_files.size())
+                   .arg(m_files.size()));
   }
   m_retry->setVisible(remote_active && m_directory_failed);
 }
@@ -472,6 +524,7 @@ void AOEvidencePicker::rebuildPage()
   {
     const QString &filename = m_filtered_files.at(i);
     auto *item = new QListWidgetItem(filename);
+    item->setSizeHint(QSize(128, 136));
     item->setData(Qt::UserRole, filename);
     item->setToolTip(filename +
                      (m_local_filter->isChecked() && m_local_file_keys.contains(filename.toLower())
@@ -491,11 +544,7 @@ void AOEvidencePicker::rebuildPage()
 
     const QString image_path =
         ao_app->get_real_path(ao_app->get_evidence_path(filename));
-    if (!image_path.isEmpty())
-    {
-      setThumbnail(filename, image_path);
-    }
-    else if (ao_app->webcache()->remoteAssetsActive())
+    if (!image_path.isEmpty() || ao_app->webcache()->remoteAssetsActive())
     {
       enqueueThumbnail(filename);
     }
@@ -512,6 +561,7 @@ void AOEvidencePicker::rebuildPage()
     m_list->addItem(item);
   }
   m_list->scrollToTop();
+  m_list->viewport()->update();
   updatePageControls();
   updateOkButton();
   pumpThumbnailQueue();
@@ -520,12 +570,19 @@ void AOEvidencePicker::rebuildPage()
 void AOEvidencePicker::enqueueThumbnail(const QString &filename)
 {
   const QString key = relativePath(filename);
+  const auto cached = m_thumbnail_cache.constFind(key);
+  if (cached != m_thumbnail_cache.constEnd())
+  {
+    applyThumbnail(filename, cached.value());
+    return;
+  }
   if (m_failed_thumbnails.contains(key))
   {
     markUnavailable(filename);
     return;
   }
-  if (m_active_thumbnails.contains(key) || m_queued_thumbnails.contains(key))
+  if (m_active_thumbnails.contains(key) || m_decode_watchers.contains(key)
+      || m_queued_thumbnails.contains(key))
   {
     return;
   }
@@ -540,7 +597,7 @@ void AOEvidencePicker::pumpThumbnailQueue()
     return;
   }
   while (!m_thumbnail_queue.isEmpty() &&
-         m_active_thumbnails.size() < maxActiveThumbnails)
+         activeThumbnailJobs() < maxActiveThumbnails)
   {
     const QString filename = m_thumbnail_queue.takeFirst();
     const QString key = relativePath(filename);
@@ -561,7 +618,7 @@ void AOEvidencePicker::pumpThumbnailQueue()
         ao_app->get_evidence_image_path(filename, &pending_path);
     if (!image_path.isEmpty())
     {
-      setThumbnail(filename, image_path);
+      startThumbnailDecode(filename, image_path);
       continue;
     }
     if (!pending_path.isEmpty())
@@ -602,7 +659,7 @@ void AOEvidencePicker::onFileDownloaded(const QString &relativePath)
   if (!image_path.isEmpty())
   {
     // Cache the icon even when its original page is no longer visible.
-    setThumbnail(filename, image_path);
+    startThumbnailDecode(filename, image_path);
   }
   else if (m_visible_files.contains(relativePath))
   {
@@ -629,48 +686,133 @@ void AOEvidencePicker::onFileFailed(const QString &relativePath)
   pumpThumbnailQueue();
 }
 
-void AOEvidencePicker::setThumbnail(const QString &filename, const QString &path)
+int AOEvidencePicker::activeThumbnailJobs() const
 {
-  QImageReader reader(path);
-  reader.setAutoTransform(true);
-  const QSize source_size = reader.size();
-  const QSize target_size = m_list->iconSize();
-  if (source_size.isValid() &&
-      (source_size.width() > target_size.width() ||
-       source_size.height() > target_size.height()))
-  {
-    reader.setScaledSize(source_size.scaled(target_size, Qt::KeepAspectRatio));
-  }
+  return static_cast<int>(m_active_thumbnails.size() + m_decode_watchers.size())
+      + m_retired_decode_jobs;
+}
 
-  const QImage image = reader.read();
-  if (image.isNull())
+void AOEvidencePicker::startThumbnailDecode(const QString &filename,
+                                             const QString &path)
+{
+  const QString key = relativePath(filename);
+  const auto cached = m_thumbnail_cache.constFind(key);
+  if (cached != m_thumbnail_cache.constEnd())
   {
-    m_failed_thumbnails.insert(relativePath(filename));
-    m_thumbnail_cache.remove(relativePath(filename));
+    applyThumbnail(filename, cached.value());
+    return;
+  }
+  if (path.isEmpty() || m_failed_thumbnails.contains(key))
+  {
+    if (path.isEmpty())
+    {
+      m_failed_thumbnails.insert(key);
+    }
     markUnavailable(filename);
     return;
   }
-  QPixmap pixmap = QPixmap::fromImage(image);
-  if (pixmap.width() > target_size.width() ||
-      pixmap.height() > target_size.height())
+  if (m_decode_watchers.contains(key))
   {
-    pixmap = pixmap.scaled(target_size, Qt::KeepAspectRatio,
+    return;
+  }
+  if (activeThumbnailJobs() >= maxActiveThumbnails)
+  {
+    enqueueThumbnail(filename);
+    return;
+  }
+
+  const QSize targetSize = m_list->iconSize();
+  const quint64 generation = m_thumbnail_generation;
+  auto *watcher = new QFutureWatcher<QImage>(this);
+  m_decode_watchers.insert(key, watcher);
+  connect(watcher, &QFutureWatcher<QImage>::finished, this,
+          [this, watcher, filename, key, generation]() {
+            const auto it = m_decode_watchers.find(key);
+            if (it != m_decode_watchers.end() && it.value() == watcher)
+            {
+              m_decode_watchers.erase(it);
+            }
+            if (generation != m_thumbnail_generation)
+            {
+              m_retired_decode_jobs = (std::max)(0, m_retired_decode_jobs - 1);
+              watcher->deleteLater();
+              pumpThumbnailQueue();
+              return;
+            }
+            const QImage image = watcher->result();
+            watcher->deleteLater();
+            completeThumbnail(filename, image);
+          });
+
+  watcher->setFuture(QtConcurrent::run([path, targetSize]() -> QImage {
+    QImageReader reader(path);
+    reader.setAutoTransform(true);
+    const QSize sourceSize = reader.size();
+    if (targetSize.isValid() && sourceSize.isValid()
+        && (sourceSize.width() > targetSize.width()
+            || sourceSize.height() > targetSize.height()))
+    {
+      reader.setScaledSize(sourceSize.scaled(targetSize, Qt::KeepAspectRatio));
+    }
+    return reader.read();
+  }));
+}
+
+void AOEvidencePicker::completeThumbnail(const QString &filename,
+                                          const QImage &image)
+{
+  const QString key = relativePath(filename);
+  if (image.isNull())
+  {
+    m_failed_thumbnails.insert(key);
+    m_thumbnail_cache.remove(key);
+    markUnavailable(filename);
+    pumpThumbnailQueue();
+    return;
+  }
+
+  QPixmap source = QPixmap::fromImage(image);
+  const QSize targetSize = m_list->iconSize();
+  if (source.isNull() || targetSize.isEmpty())
+  {
+    m_failed_thumbnails.insert(key);
+    m_thumbnail_cache.remove(key);
+    markUnavailable(filename);
+    pumpThumbnailQueue();
+    return;
+  }
+  QPixmap scaled = source;
+  if (source.width() > targetSize.width()
+      || source.height() > targetSize.height())
+  {
+    scaled = source.scaled(targetSize, Qt::KeepAspectRatio,
                            Qt::SmoothTransformation);
   }
 
-  const QIcon icon(pixmap);
-  const QString key = relativePath(filename);
+  // Every icon has identical dimensions, so asynchronous arrivals cannot
+  // change the grid geometry or leave stale cells behind.
+  QPixmap canvas(targetSize);
+  canvas.fill(Qt::transparent);
+  QPainter painter(&canvas);
+  painter.setRenderHint(QPainter::SmoothPixmapTransform);
+  painter.drawPixmap((targetSize.width() - scaled.width()) / 2,
+                     (targetSize.height() - scaled.height()) / 2, scaled);
+  painter.end();
+
+  const QIcon icon(canvas);
   m_thumbnail_cache.insert(key, icon);
   if (m_thumbnail_cache.size() > maxThumbnailCache)
   {
     m_thumbnail_cache.erase(m_thumbnail_cache.begin());
   }
   applyThumbnail(filename, icon);
+  pumpThumbnailQueue();
 }
 
 void AOEvidencePicker::applyThumbnail(const QString &filename, const QIcon &icon)
 {
   m_failed_thumbnails.remove(relativePath(filename));
+  bool changed = false;
   for (int i = 0; i < m_list->count(); ++i)
   {
     QListWidgetItem *item = m_list->item(i);
@@ -679,12 +821,18 @@ void AOEvidencePicker::applyThumbnail(const QString &filename, const QIcon &icon
       item->setIcon(icon);
       item->setText(filename);
       item->setData(Qt::UserRole + 1, true);
+      changed = true;
     }
+  }
+  if (changed)
+  {
+    m_list->viewport()->update();
   }
 }
 
 void AOEvidencePicker::markUnavailable(const QString &filename)
 {
+  bool changed = false;
   for (int i = 0; i < m_list->count(); ++i)
   {
     QListWidgetItem *item = m_list->item(i);
@@ -693,7 +841,12 @@ void AOEvidencePicker::markUnavailable(const QString &filename)
       item->setIcon(QIcon());
       item->setText(filename + "\n" + tr("Unavailable"));
       item->setData(Qt::UserRole + 1, false);
+      changed = true;
     }
+  }
+  if (changed)
+  {
+    m_list->viewport()->update();
   }
 }
 
