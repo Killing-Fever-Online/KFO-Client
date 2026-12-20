@@ -37,11 +37,6 @@ AOEvidencePicker::AOEvidencePicker(AOApplication *p_ao_app, QWidget *parent)
   m_search->setClearButtonEnabled(true);
   m_search->setMinimumHeight(32);
   m_search->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-  // Courtroom's theme stylesheet is inherited by this child dialog. Keep the
-  // search input visible instead of letting its transparent QLineEdit rule win.
-  m_search->setStyleSheet(QStringLiteral(
-      "QLineEdit { background-color: #ffffff; color: #000000; "
-      "border: 1px solid #808080; padding: 4px; }"));
   layout->addWidget(m_search);
 
   m_list = new QListWidget(this);
@@ -129,6 +124,11 @@ AOEvidencePicker::AOEvidencePicker(AOApplication *p_ao_app, QWidget *parent)
 void AOEvidencePicker::showEvent(QShowEvent *event)
 {
   QDialog::showEvent(event);
+  // Apply this after Courtroom's theme setup and on every open so the inherited
+  // transparent QLineEdit rule cannot hide the search input.
+  m_search->setStyleSheet(QStringLiteral(
+      "QLineEdit { background-color: #ffffff; color: #000000; "
+      "border: 1px solid #808080; padding: 4px; }"));
   m_search->setFocus(Qt::OtherFocusReason);
   pumpThumbnailQueue();
 }
