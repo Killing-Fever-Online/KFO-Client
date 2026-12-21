@@ -1,6 +1,7 @@
 #include "webcache.h"
 
 #include "testhttpserver.h"
+#include "webcacheretry.h"
 
 #include <QDir>
 #include <QFile>
@@ -20,6 +21,7 @@ private slots:
   void requestExactDownloadsCharacterIni();
   void percentEncodesSpacesInRemoteUrl();
   void missingRemoteFileFailsAndCoolsDown();
+  void missingFileStaysMissingAfterRetryCooldown();
   void releaseStopsWaitingTransfer();
   void sharedTicketSurvivesFirstRelease();
   void independentRequestsCompleteTogether();
@@ -164,6 +166,27 @@ void TestWebCache::missingRemoteFileFailsAndCoolsDown()
   const AssetTicket second = m_cache->requestExact(
       QStringLiteral("characters/ghost/char_icon.png"));
   QCOMPARE(second.state, AssetAvailability::Missing);
+  QCOMPARE(m_server->requestedPaths().size(), 1);
+}
+
+void TestWebCache::missingFileStaysMissingAfterRetryCooldown()
+{
+  m_server->respond(QStringLiteral("/base/characters/ghost/portrait.webp"), 404,
+                    QByteArrayLiteral("missing"));
+  QSignalSpy failed(m_cache.get(), &WebCache::downloadFailed);
+
+  const AssetTicket ticket = m_cache->requestExact(
+      QStringLiteral("characters/ghost/portrait.webp"));
+  QCOMPARE(ticket.state, AssetAvailability::Pending);
+  QTRY_COMPARE_WITH_TIMEOUT(failed.count(), 1, 5000);
+  QCOMPARE(m_server->requestedPaths().size(), 1);
+
+  // Wait out the retry policy's failure cooldown: a 404 is still a 404, so
+  // the path must not be requested from the server again this session.
+  QTest::qWait(WebCacheRetryPolicy::PermanentFailureCacheMs + 500);
+  const AssetTicket again = m_cache->requestExact(
+      QStringLiteral("characters/ghost/portrait.webp"));
+  QCOMPARE(again.state, AssetAvailability::Missing);
   QCOMPARE(m_server->requestedPaths().size(), 1);
 }
 

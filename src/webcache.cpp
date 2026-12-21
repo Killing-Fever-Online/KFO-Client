@@ -81,6 +81,9 @@ void WebCache::setRemoteBase(const QString &assetUrl)
 {
   m_remoteBase = assetUrl;
   m_cacheSubdir.clear();
+  // What was missing on the previous server says nothing about this one.
+  m_failed_downloads.clear();
+  m_known_missing.clear();
 
   const QUrl url(assetUrl);
   if (!url.isValid() || url.host().isEmpty()
@@ -203,6 +206,7 @@ void WebCache::onAssetFinished(const WebCacheResult &result)
   if (result.succeeded()) {
     m_scheduler.completeAttempt(attemptId);
     m_failed_downloads.remove(relativePath);
+    m_known_missing.remove(relativePath);
     const QList<quint64> finishedProbes =
         onProbeCandidateSucceeded(relativePath);
     emit fileDownloaded(relativePath);
@@ -242,6 +246,12 @@ void WebCache::onAssetFinished(const WebCacheResult &result)
   m_failed_downloads.insert(
       relativePath,
       QDateTime::currentDateTimeUtc().addMSecs(decision.failureCacheMs));
+  if (decision.failureCacheMs == WebCacheRetryPolicy::PermanentFailureCacheMs)
+  {
+    // A permanent client error means the asset is not on the server: stop
+    // probing it once the retry cooldown expires.
+    m_known_missing.insert(relativePath);
+  }
   const ProbeFailureResult probeResult = onProbeCandidateFailed(relativePath);
   if (probeResult.wasCandidate) {
     qDebug() << "WebCache: Candidate unavailable" << relativePath
@@ -423,6 +433,7 @@ bool WebCache::fetchExtensions()
   ++m_generation;
   cancelTransfersForOldGeneration();
   m_failed_downloads.clear();
+  m_known_missing.clear();
   m_pending_directories.clear();
   if (!remoteAssetsActive()) {
     abortAllProbes();
@@ -727,6 +738,10 @@ QString WebCache::cachedPath(const QString &relativePath,
 
 bool WebCache::isCoolingDown(const QString &relativePath) const
 {
+  if (m_known_missing.contains(relativePath))
+  {
+    return true;
+  }
   const auto it = m_failed_downloads.constFind(relativePath);
   return it != m_failed_downloads.constEnd()
       && it.value() > QDateTime::currentDateTimeUtc();
@@ -777,6 +792,7 @@ void WebCache::clearCache()
     qWarning() << "WebCache: Failed to clear cache directory";
   }
   m_failed_downloads.clear();
+  m_known_missing.clear();
   abortAllProbes();
   emit cacheCleared();
 }

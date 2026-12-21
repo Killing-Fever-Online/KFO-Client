@@ -203,6 +203,11 @@ public:
   QVector<VPath> get_pos_paths(const QString& pos, bool desk = false);
   // pre-2.8 old style pos handling
   QString get_old_pos_path(const QString& pos, bool desk = false);
+  // DRO-style positions.ini of the current background, when it exists. Its
+  // groups are the positions and its "back"/"front" entries name the exact
+  // background/desk files; it overrides every legacy guess and design.ini.
+  QString background_positions_ini();
+  bool background_positions_ini_declares(const QString &p_pos);
   // Remembers the file names a remote background folder contains (from its
   // directory listing) so position lookups can resolve before the images
   // themselves are downloaded.
@@ -454,8 +459,7 @@ private:
     VPath back;
     VPath desk;
   };
-  QVector<LegacyPosPaths> get_legacy_pos_paths(const QString &pos,
-                                                bool default_folder = false);
+  QVector<LegacyPosPaths> get_legacy_pos_paths(const QString &pos);
   QVector<VPath> get_pos_server_overlay_paths(const QString &pos);
   void requestExactPaths(const QVector<VPath> &pathlist);
   AssetProbeTicket download_audio_asset(const QVector<VPath> &pathlist,

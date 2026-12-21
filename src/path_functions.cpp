@@ -117,11 +117,33 @@ VPath AOApplication::get_default_background_path(QString p_file)
   return VPath("background/default/" + p_file);
 }
 
+QString AOApplication::background_positions_ini()
+{
+  return get_real_path(get_background_path("positions.ini"));
+}
+
+bool AOApplication::background_positions_ini_declares(const QString &p_pos)
+{
+  const QString ini_path = background_positions_ini();
+  if (ini_path.isEmpty() || p_pos.isEmpty())
+  {
+    return false;
+  }
+  const QStringList groups = m_ini_cache.childGroups(ini_path);
+  for (const QString &group : groups)
+  {
+    if (group.compare(p_pos, Qt::CaseInsensitive) == 0)
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
 QString AOApplication::get_pos_path(const QString& pos, const bool desk)
 {
   // DRO-style positions.ini declares exact filenames. When the requested key
-  // exists, use it verbatim instead of guessing extensions. Missing keys and
-  // missing positions.ini files fall back to the legacy resolution below.
+  // exists, use it verbatim instead of guessing extensions.
   const QString suffix = desk ? "front" : "back";
   const QString override =
       read_design_ini(pos + "/" + suffix, get_background_path("positions.ini"));
@@ -137,6 +159,14 @@ QString AOApplication::get_pos_path(const QString& pos, const bool desk)
       }
     }
     return get_background_path(override).toQString();
+  }
+
+  // positions.ini overrides all: a position it declares without a front/back
+  // entry has no such image (an undefined "front" means the position has no
+  // desk), so the legacy filename guesses must not invent one.
+  if (background_positions_ini_declares(pos))
+  {
+    return {};
   }
 
   return get_old_pos_path(pos, desk);
@@ -169,16 +199,13 @@ QString AOApplication::get_pos_server_overlay(const QString &pos)
 }
 
 QVector<AOApplication::LegacyPosPaths>
-AOApplication::get_legacy_pos_paths(const QString &pos, bool default_folder)
+AOApplication::get_legacy_pos_paths(const QString &pos)
 {
   QVector<LegacyPosPaths> result;
-  const auto path_for = [this, default_folder](const QString &file) {
-    return default_folder ? get_default_background_path(file)
-                          : get_background_path(file);
-  };
-  const auto append = [&result, &path_for](const QString &back,
-                                                 const QString &desk) {
-    result.append({back, desk, path_for(back), path_for(desk)});
+  const auto append = [&result, this](const QString &back,
+                                      const QString &desk) {
+    result.append({back, desk, get_background_path(back),
+                   get_background_path(desk)});
   };
 
   append("wit", "wit_overlay");
@@ -296,25 +323,59 @@ QVector<VPath> AOApplication::get_pos_paths(const QString &pos, bool desk)
     seen.insert(key);
     result.append(path);
   };
-
-  append(VPath(get_pos_path(pos, desk)));
-
-  if (desk)
-  {
+  const auto append_overlays = [this, &append, &pos]() {
     const QVector<VPath> overlays = get_pos_server_overlay_paths(pos);
     for (auto it = overlays.crbegin(); it != overlays.crend(); ++it)
     {
       append(*it);
     }
+  };
+
+  // DRO-style positions.ini is authoritative for a position it declares: only
+  // the exact files it names (and a server-dictated overlay) are candidates.
+  // An entry it leaves undefined means that layer has no image.
+  if (background_positions_ini_declares(pos))
+  {
+    append(VPath(get_pos_path(pos, desk)));
+    if (desk)
+    {
+      append_overlays();
+    }
+    return result;
   }
 
-  for (bool default_folder : {false, true})
+  if (desk)
   {
-    const QVector<LegacyPosPaths> candidates =
-        get_legacy_pos_paths(pos, default_folder);
-    for (auto it = candidates.crbegin(); it != candidates.crend(); ++it)
+    append_overlays();
+  }
+
+  // Legacy filename guesses, most specific first: the position's own file,
+  // its stand/empty stem, then the witness fallbacks - all inside the current
+  // background. Falling back to background/default would put another
+  // background's image (or its desk) on top of this one.
+  const VPath design_ini = get_background_path("design.ini");
+  const QVector<LegacyPosPaths> candidates = get_legacy_pos_paths(pos);
+  for (auto it = candidates.crbegin(); it != candidates.crend(); ++it)
+  {
+    if (!desk)
     {
-      append(desk ? it->desk : it->back);
+      append(it->back);
+      continue;
+    }
+    QString desk_name = it->desk_name;
+    const QString desk_override =
+        read_design_ini("overlays/" + it->back_name, design_ini);
+    if (!desk_override.isEmpty())
+    {
+      desk_name = desk_override;
+    }
+    if (desk_name.startsWith("overlays/") || desk_name.startsWith("background/"))
+    {
+      append(VPath(desk_name));
+    }
+    else
+    {
+      append(get_background_path(desk_name));
     }
   }
   return result;

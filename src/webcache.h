@@ -9,6 +9,7 @@
 #include <QHash>
 #include <QList>
 #include <QObject>
+#include <QSet>
 #include <QString>
 #include <QStringList>
 
@@ -160,6 +161,11 @@ private:
   quint64 m_extensions_attempt_id = 0;
   quint64 m_next_directory_attempt_id = 0;
   QHash<QString, QDateTime> m_failed_downloads;
+  // Paths the server answered with a permanent client error (e.g. 404). They
+  // stay missing for the rest of the session instead of being requested again
+  // every time the short retry cooldown expires; forgotten when the cache is
+  // cleared or the server changes.
+  QSet<QString> m_known_missing;
   QHash<QString, quint64> m_pending_directories;
   QHash<quint64, ActiveProbe> m_probes;
   quint64 m_next_probe_id = 0;

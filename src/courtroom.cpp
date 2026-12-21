@@ -1770,40 +1770,48 @@ void Courtroom::set_background(QString p_background, bool display)
   }
   current_background = p_background;
 
-  // Populate the dropdown list with all pos that exist on this bg
+  // DRO-Style positions.ini overrides all: when the background has one its
+  // groups are the positions, and design.ini is not consulted for them.
+  const QString positions_ini =
+      ao_app->get_real_path(ao_app->get_background_path("positions.ini"));
   QStringList pos_list = {};
-  for (const BackgroundPositions::DefaultPosition &entry :
-       BackgroundPositions::defaults()) {
-    if (background_image_exists(entry.stem)) { // pre-2.8-style positions, e.g. defenseempty.png
-      pos_list.append(entry.pos);
-    }
-  }
-  // design.ini positions=def,pro,wit,...
-  for (const QString &pos : ao_app->read_design_ini("positions", ao_app->get_background_path("design.ini")).split(",")) {
-    if (background_image_exists(pos)) {
-      pos_list.append(pos);
-    }
-  }
-
-  // DRO-Style positions.ini overrides all
-  QString positions_ini = ao_app->get_real_path(ao_app->get_background_path("positions.ini"));
   if (file_exists(positions_ini)) {
-    pos_list.clear();
     QSettings settings(positions_ini, QSettings::IniFormat);
   #if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
     settings.setIniCodec("UTF-8");
   #endif
     QStringList keys = settings.childGroups();
     // UNFORTUNATLEY, the order of pos inserted will be unpredictable because ini's are unordered!
-    for (const QString &pos : keys) {
-      pos_list.append(pos);
+    pos_list = keys;
+  }
+  else {
+    if (ao_app->webcache()->remoteAssetsActive()) {
+      // A DRO background may still ship positions.ini: fetch it so its
+      // positions show up.
+      ao_app->webcache()->requestExact(
+          ao_app->get_background_path("positions.ini").toQString(),
+          FetchPriority::High);
     }
+    // Populate the dropdown list with all pos that exist on this bg
+    for (const BackgroundPositions::DefaultPosition &entry :
+         BackgroundPositions::defaults()) {
+      if (background_image_exists(entry.stem)) { // pre-2.8-style positions, e.g. defenseempty.png
+        pos_list.append(entry.pos);
+      }
+    }
+    // design.ini positions=def,pro,wit,...
+    for (const QString &pos : ao_app->read_design_ini("positions", ao_app->get_background_path("design.ini")).split(",")) {
+      if (background_image_exists(pos)) {
+        pos_list.append(pos);
+      }
+    }
+    // Remote backgrounds without positions.ini only reveal their position
+    // files through the folder listing; the dropdown is rebuilt when it
+    // arrives.
+    request_background_listing();
   }
 
   set_pos_dropdown(pos_list);
-  // Remote backgrounds only reveal their position files through the folder
-  // listing; the dropdown is rebuilt when it arrives.
-  request_background_listing();
 
   if (display) {
     ui_vp_speedlines->hide();
