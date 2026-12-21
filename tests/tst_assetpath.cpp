@@ -63,12 +63,12 @@ void TestAssetPath::lookupKeyAndInvalidationPrefix()
       AssetPath::makeLookupKey(QStringLiteral("characters/x/icon"), suffixes);
   QVERIFY(key.startsWith(QStringLiteral("characters/x/icon") + QChar(0x1f)));
 
-  const QChar separator(0x1f);
+  constexpr char16_t separator = 0x1f;
   QCOMPARE(AssetPath::invalidationPrefix(QStringLiteral("characters/x/icon.webp"),
                                          separator),
            QStringLiteral("characters/x/"));
   QCOMPARE(AssetPath::invalidationPrefix(QStringLiteral("iniswaps.ini"), separator),
-           QStringLiteral("iniswaps.ini") + separator);
+           QStringLiteral("iniswaps.ini") + QChar(separator));
 }
 
 QTEST_GUILESS_MAIN(TestAssetPath)

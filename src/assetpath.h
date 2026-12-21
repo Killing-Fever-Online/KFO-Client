@@ -20,7 +20,7 @@ QString makeLookupKey(const QString &vpath, const QStringList &suffixes);
 
 // Directory prefix used to invalidate cached lookups. Files without a
 // directory component use the lookup-key separator so only that file matches.
-QString invalidationPrefix(const QString &relativePath, QChar separator);
+QString invalidationPrefix(const QString &relativePath, char16_t separator);
 
 } // namespace AssetPath
 

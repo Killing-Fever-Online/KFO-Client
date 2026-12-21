@@ -76,7 +76,7 @@ AOApplication::AOApplication(int &argc, char **argv) : QApplication(argc, argv)
             if (relativePath.contains("://"))
               return;
             m_lookup_cache.invalidatePath(relativePath);
-            const QString cachedPath = m_webcache->getCachedPath(relativePath);
+            const QString cachedPath = m_webcache->cachedPath(relativePath);
             if (!cachedPath.isEmpty())
               m_ini_cache.invalidate(cachedPath);
             dir_listing_cache.clear();

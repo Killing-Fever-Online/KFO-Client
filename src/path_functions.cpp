@@ -656,7 +656,7 @@ QString AOApplication::get_real_path(const VPath &vpath,
 
   if (m_webcache->remoteAssetsActive())
   {
-    const QString cachedPath = m_webcache->getCachedPath(pathKey, suffixes);
+    const QString cachedPath = m_webcache->cachedPath(pathKey, suffixes);
     if (!cachedPath.isEmpty())
     {
       m_lookup_cache.storeFound(pathKey, suffixes, cachedPath,

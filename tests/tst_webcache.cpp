@@ -99,7 +99,7 @@ void TestWebCache::manifestDrivesCandidateAndCachesFile()
   QCOMPARE(cached.state, AssetAvailability::Cached);
   QCOMPARE(cached.relativePath, QStringLiteral("characters/beatrice/char_icon.png"));
   QCOMPARE(cached.subscription, quint64(0));
-  QCOMPARE(m_cache->getCachedPath(QStringLiteral("characters/beatrice/char_icon"),
+  QCOMPARE(m_cache->cachedPath(QStringLiteral("characters/beatrice/char_icon"),
                                   {QStringLiteral(".png")}),
            cacheFilePath(QStringLiteral("characters/beatrice/char_icon.png")));
 }

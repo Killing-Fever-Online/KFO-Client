@@ -3,7 +3,7 @@
 #include "assetpath.h"
 
 namespace {
-constexpr QChar kPathCacheSeparator(0x1f);
+constexpr char16_t kPathCacheSeparator = 0x1f;
 }
 
 AssetLookupCache::Lookup AssetLookupCache::lookup(const QString &vpath,

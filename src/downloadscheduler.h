@@ -85,7 +85,7 @@ private:
   bool removeFromQueue(const QString &relativePath);
 
   QHash<QString, Transfer> m_transfers;
-  QList<QString> m_queues[3];
+  QStringList m_queues[3];
   QHash<quint64, QString> m_inFlight; // attemptId -> relativePath
   quint64 m_nextSubscriptionId = 0;
   quint64 m_nextAttemptId = 0;

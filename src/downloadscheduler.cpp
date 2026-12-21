@@ -13,7 +13,7 @@ void DownloadScheduler::enqueue(const QString &relativePath,
 
 bool DownloadScheduler::removeFromQueue(const QString &relativePath)
 {
-  for (QList<QString> &queue : m_queues) {
+  for (QStringList &queue : m_queues) {
     if (queue.removeOne(relativePath)) {
       return true;
     }
@@ -102,7 +102,7 @@ WebCacheRequest DownloadScheduler::takeNextReady()
   }
   for (int index = static_cast<int>(FetchPriority::High);
        index <= static_cast<int>(FetchPriority::Low); ++index) {
-    QList<QString> &queue = m_queues[index];
+    QStringList &queue = m_queues[index];
     while (!queue.isEmpty()) {
       const QString relativePath = queue.takeFirst();
       auto it = m_transfers.find(relativePath);

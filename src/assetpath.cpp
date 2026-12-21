@@ -39,17 +39,17 @@ QString encodeUrlPath(const QString &path)
 
 QString makeLookupKey(const QString &vpath, const QStringList &suffixes)
 {
-  constexpr QChar separator(0x1f);
-  return vpath + separator + suffixes.join(separator);
+  constexpr char16_t separator = 0x1f;
+  return vpath + QChar(separator) + suffixes.join(QChar(separator));
 }
 
-QString invalidationPrefix(const QString &relativePath, QChar separator)
+QString invalidationPrefix(const QString &relativePath, char16_t separator)
 {
   const int slash = relativePath.lastIndexOf('/');
   if (slash >= 0) {
     return relativePath.left(slash + 1);
   }
-  return relativePath + separator;
+  return relativePath + QChar(separator);
 }
 
 } // namespace AssetPath

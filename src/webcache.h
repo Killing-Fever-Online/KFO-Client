@@ -49,8 +49,8 @@ public:
   // work is removed and an in-flight transfer is aborted.
   void release(const AssetTicket &ticket);
 
-  QString getCachedPath(const QString &relativePath,
-                        const QStringList &suffixes = {""}) const;
+  QString cachedPath(const QString &relativePath,
+                     const QStringList &suffixes = {""}) const;
   // maxFiles <= 0 disables the entry cap for large asset directories.
   // Returns true when the request is started or already pending.
   bool requestDirectory(const QString &relativePath, int maxFiles = 256);

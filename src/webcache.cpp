@@ -539,8 +539,8 @@ AssetTicket WebCache::requestUrl(const QString &remoteUrl,
   return submit(request, priority);
 }
 
-QString WebCache::getCachedPath(const QString &relativePath,
-                                const QStringList &suffixes) const
+QString WebCache::cachedPath(const QString &relativePath,
+                             const QStringList &suffixes) const
 {
   if (!remoteAssetsActive()) {
     return {};
@@ -597,8 +597,9 @@ bool WebCache::isExpired(const QString &localPath) const
   if (expiryHours <= 0) {
     return false;
   }
-  return QDateTime::currentDateTime()
-      > fileInfo.lastModified().addSecs(expiryHours * 3600);
+  const QDateTime expiresAt =
+      fileInfo.lastModified().addSecs(expiryHours * 3600);
+  return QDateTime::currentDateTimeUtc() > expiresAt.toUTC();
 }
 
 void WebCache::clearCache()
