@@ -24,6 +24,7 @@ qt_add_executable(Attorney_Online
   src/assetlookupcache.h
   src/assetpath.h
   src/backgroundpending.h
+  src/backgroundpositions.h
   src/charicondisplay.h
   src/downloadscheduler.h
   src/emotepage.h
@@ -91,6 +92,7 @@ qt_add_executable(Attorney_Online
   src/assetlookupcache.cpp
   src/assetpath.cpp
   src/backgroundpending.cpp
+  src/backgroundpositions.cpp
   src/charicondisplay.cpp
   src/downloadscheduler.cpp
   src/emotepage.cpp

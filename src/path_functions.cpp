@@ -1,4 +1,5 @@
 #include "aoapplication.h"
+#include "backgroundpositions.h"
 #include "courtroom.h"
 #include "file_functions.h"
 #include "mount_manager.h"
@@ -205,13 +206,43 @@ AOApplication::get_legacy_pos_paths(const QString &pos, bool default_folder)
   return result;
 }
 
+void AOApplication::set_background_listing(const QString &p_background,
+                                           const QStringList &p_files)
+{
+  const QString key = p_background.trimmed().toLower();
+  if (key.isEmpty())
+  {
+    return;
+  }
+  m_background_listings.insert(key, p_files);
+}
+
+bool AOApplication::background_listing_has_image(const QString &p_stem) const
+{
+  if (w_courtroom == nullptr)
+  {
+    return false;
+  }
+  const auto listing = m_background_listings.constFind(
+      w_courtroom->get_current_background().toLower());
+  if (listing == m_background_listings.constEnd())
+  {
+    return false;
+  }
+  return BackgroundPositions::hasImage(listing.value(), p_stem);
+}
+
 QString AOApplication::get_old_pos_path(const QString& pos, const bool desk)
 {
   const QVector<LegacyPosPaths> candidates = get_legacy_pos_paths(pos);
   LegacyPosPaths selected = candidates.first();
   for (const LegacyPosPaths &candidate : candidates)
   {
-    if (file_exists(get_image_suffix(candidate.back)))
+    // A file counts as present when it is cached locally or when the
+    // background's remote listing names it: remote images are only downloaded
+    // when a position uses them, so they cannot be probed on disk.
+    if (file_exists(get_image_suffix(candidate.back)) ||
+        background_listing_has_image(candidate.back_name))
     {
       selected = candidate;
     }

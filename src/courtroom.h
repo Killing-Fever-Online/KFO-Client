@@ -188,6 +188,15 @@ public:
   // sets the current background to argument. also does some checks to see if
   // it's a legacy bg
   void set_background(QString p_background, bool display = false);
+  // True when an image for stem (e.g. "defenseempty") exists locally or is
+  // named by the current background's remote directory listing.
+  bool background_image_exists(const QString &p_stem) const;
+  // Requests the current background's folder listing from the remote asset
+  // server once per background so its positions are known before their images
+  // are downloaded.
+  void request_background_listing();
+  void on_background_listing_downloaded(const QString &relativePath,
+                                        const QStringList &files);
 
   // sets the local character pos/side to use.
   void set_side(QString p_side);
@@ -743,6 +752,10 @@ private:
   QString selected_side = "";
 
   QString current_background = "default";
+  // Background whose remote folder listing was requested, and the file names
+  // that listing returned for it.
+  QString m_background_listing_requested;
+  QStringList m_background_listing_files;
   std::array<QString, DemoSnapshot::musicChannelCount> m_demo_music_tracks;
   QString current_side = "";
   QString current_desk = "";

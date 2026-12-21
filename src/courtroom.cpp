@@ -1,4 +1,5 @@
 #include "courtroom.h"
+#include "backgroundpositions.h"
 #include "networkmanager.h"
 #include "options.h"
 #include "webcache.h"
@@ -180,6 +181,8 @@ Courtroom::Courtroom(AOApplication *p_ao_app) : QMainWindow()
           &Courtroom::continue_chatmessage_queue);
   connect(ao_app->webcache(), &WebCache::directoryDownloaded,
           this, &Courtroom::on_custom_objections_downloaded);
+  connect(ao_app->webcache(), &WebCache::directoryDownloaded,
+          this, &Courtroom::on_background_listing_downloaded);
   connect(ao_app->webcache(), &WebCache::directoryDownloadFailed,
           this, &Courtroom::on_custom_objections_failed);
   ui_server_chatlog = new AOTextArea(this);
@@ -1706,34 +1709,78 @@ void Courtroom::done_received()
   ui_spectator->show();
 }
 
+bool Courtroom::background_image_exists(const QString &p_stem) const
+{
+  if (file_exists(ao_app->get_image_suffix(ao_app->get_background_path(p_stem))))
+  {
+    return true;
+  }
+  return BackgroundPositions::hasImage(m_background_listing_files, p_stem);
+}
+
+void Courtroom::request_background_listing()
+{
+  if (!ao_app->webcache()->remoteAssetsActive())
+  {
+    return;
+  }
+  if (m_background_listing_requested.compare(current_background,
+                                              Qt::CaseInsensitive) == 0)
+  {
+    return;
+  }
+  m_background_listing_requested = current_background;
+  ao_app->webcache()->requestDirectory(QStringLiteral("background/")
+                                       + current_background);
+}
+
+void Courtroom::on_background_listing_downloaded(const QString &relativePath,
+                                                 const QStringList &files)
+{
+  const QString cleaned = QDir::cleanPath(relativePath);
+  static const QString prefix = QStringLiteral("background/");
+  if (!cleaned.startsWith(prefix, Qt::CaseInsensitive))
+  {
+    return;
+  }
+  const QString background = cleaned.mid(prefix.size());
+  if (background.isEmpty() || background.contains('/'))
+  {
+    return;
+  }
+  ao_app->set_background_listing(background, files);
+  if (background.compare(current_background, Qt::CaseInsensitive) != 0
+      || m_background_listing_files == files)
+  {
+    return;
+  }
+  m_background_listing_files = files;
+  // Rebuild the position dropdown now that the folder's files are known; the
+  // displayed background stays as it is.
+  set_background(current_background, false);
+}
+
 void Courtroom::set_background(QString p_background, bool display)
 {
   ui_vp_testimony->stop();
+  if (p_background.compare(current_background, Qt::CaseInsensitive) != 0)
+  {
+    m_background_listing_requested.clear();
+    m_background_listing_files.clear();
+  }
   current_background = p_background;
-
-  // welcome to hardcode central may I take your order of regularly scheduled
-  // CBT
-  QMap<QString, QString> default_pos;
-  default_pos["defenseempty"] = "def";
-  default_pos["helperstand"] = "hld";
-  default_pos["prosecutorempty"] = "pro";
-  default_pos["prohelperstand"] = "hlp";
-  default_pos["witnessempty"] = "wit";
-  default_pos["judgestand"] = "jud";
-  default_pos["jurystand"] = "jur";
-  default_pos["seancestand"] = "sea";
 
   // Populate the dropdown list with all pos that exist on this bg
   QStringList pos_list = {};
-  for (const QString &key : default_pos.keys()) {
-    if (file_exists(
-            ao_app->get_image_suffix(ao_app->get_background_path(key)))) { // if we have pre-2.8-style positions, e.g. defenseempty.png
-      pos_list.append(default_pos[key]);
+  for (const BackgroundPositions::DefaultPosition &entry :
+       BackgroundPositions::defaults()) {
+    if (background_image_exists(entry.stem)) { // pre-2.8-style positions, e.g. defenseempty.png
+      pos_list.append(entry.pos);
     }
   }
   // design.ini positions=def,pro,wit,...
   for (const QString &pos : ao_app->read_design_ini("positions", ao_app->get_background_path("design.ini")).split(",")) {
-    if (file_exists(ao_app->get_image_suffix(ao_app->get_background_path(pos)))) {
+    if (background_image_exists(pos)) {
       pos_list.append(pos);
     }
   }
@@ -1754,6 +1801,9 @@ void Courtroom::set_background(QString p_background, bool display)
   }
 
   set_pos_dropdown(pos_list);
+  // Remote backgrounds only reveal their position files through the folder
+  // listing; the dropdown is rebuilt when it arrives.
+  request_background_listing();
 
   if (display) {
     ui_vp_speedlines->hide();
@@ -7509,6 +7559,17 @@ void Courtroom::on_webcache_file_downloaded(const QString &relativePath)
     if (!pending_character.isEmpty())
     {
       set_charname(pending_character);
+    }
+  }
+
+  // A remote background design.ini can declare extra dropdown positions.
+  if (relativePath.endsWith("/design.ini"))
+  {
+    const QString background_design = QDir::cleanPath(
+        ao_app->get_background_path("design.ini").toQString()).toLower();
+    if (relativePath == background_design)
+    {
+      set_background(current_background, false);
     }
   }
 

@@ -96,6 +96,17 @@ target_link_libraries(tst_backgroundpending PRIVATE Qt6::Core Qt6::Test)
 
 add_test(NAME tst_backgroundpending COMMAND tst_backgroundpending)
 
+qt_add_executable(tst_backgroundpositions
+  tst_backgroundpositions.cpp
+  ../src/backgroundpositions.cpp
+  ../src/backgroundpositions.h
+)
+
+target_include_directories(tst_backgroundpositions PRIVATE ../src)
+target_link_libraries(tst_backgroundpositions PRIVATE Qt6::Core Qt6::Test)
+
+add_test(NAME tst_backgroundpositions COMMAND tst_backgroundpositions)
+
 qt_add_executable(tst_emotepage
   tst_emotepage.cpp
   ../src/emotepage.cpp

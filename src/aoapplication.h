@@ -203,6 +203,13 @@ public:
   QVector<VPath> get_pos_paths(const QString& pos, bool desk = false);
   // pre-2.8 old style pos handling
   QString get_old_pos_path(const QString& pos, bool desk = false);
+  // Remembers the file names a remote background folder contains (from its
+  // directory listing) so position lookups can resolve before the images
+  // themselves are downloaded.
+  void set_background_listing(const QString &p_background,
+                              const QStringList &p_files);
+  // True when the current background's listing has an image for stem.
+  bool background_listing_has_image(const QString &p_stem) const;
   // Returns the server-dictated desk overlay path for pos, or empty.
   QString get_pos_server_overlay(const QString &pos);
   QString get_case_sensitive_path(QString p_file);
@@ -472,6 +479,7 @@ private:
   QVector<server_type> server_list;
   AssetLookupCache m_lookup_cache;
   IniFileCache m_ini_cache;
+  QHash<QString, QStringList> m_background_listings;
   QHash<QString, QString> dir_listing_cache;
   QSet<QString> dir_listing_exist_cache;
   // In-flight audio probes keyed by their pathlist so repeated resolution of
