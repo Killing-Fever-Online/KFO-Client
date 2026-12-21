@@ -344,15 +344,6 @@ bool CharLayer::download_image(QString p_filename, QString p_charname, bool p_is
     test_path = "";
   if (test_path.isEmpty())
     return false;
-  if (m_request_filename != p_filename || m_request_char != p_charname
-      || m_request_preanim != p_is_preanim)
-  {
-    if (m_pending_asset.subscription != 0) {
-      ao_app->webcache()->release(m_pending_asset);
-      m_pending_asset = {};
-    }
-    m_pending_paths.clear();
-  }
   m_request_filename = p_filename;
   m_request_char = p_charname;
   m_request_preanim = p_is_preanim;
@@ -373,17 +364,13 @@ bool CharLayer::download_image(QString p_filename, QString p_charname, bool p_is
     const AssetTicket ticket = ao_app->webcache()->requestAsset(
         AssetClass::Emote, path.toQString(), FetchPriority::High);
     if (ticket.state == AssetAvailability::Pending) {
-      if (m_pending_asset.subscription != 0) {
-        if (m_pending_asset.relativePath == ticket.relativePath) {
-          ao_app->webcache()->release(ticket);
-        }
-        else {
-          ao_app->webcache()->release(m_pending_asset);
-          m_pending_asset = ticket;
-        }
+      // A prefetch may request several animations for the same message back to
+      // back; keep all of them in flight instead of cancelling earlier ones.
+      if (m_pending_paths.contains(ticket.relativePath)) {
+        ao_app->webcache()->release(ticket);
       }
       else {
-        m_pending_asset = ticket;
+        m_pending_paths.insert(ticket.relativePath);
       }
       return true;
     }
@@ -452,6 +439,10 @@ void CharLayer::load_image(QString p_filename, QString p_charname,
     ticker->stop();
     return;
   }
+  if (resolved.isEmpty() || resolved.contains("/placeholder")) {
+    // The asset may have become cached between the two resolutions.
+    resolved = ao_app->get_image_path(pathlist);
+  }
 
   start_playback(resolved);
   play();
@@ -459,45 +450,41 @@ void CharLayer::load_image(QString p_filename, QString p_charname,
 
 void CharLayer::on_webcache_file_downloaded(const QString &relativePath)
 {
-  bool is_metadata = false;
-  if (m_pending_asset.subscription != 0
-      && relativePath == m_pending_asset.relativePath) {
-    m_pending_asset = {};
+  if (!m_pending_paths.remove(relativePath))
+  {
+    return;
+  }
+  if (relativePath.endsWith(".ini"))
+  {
+    last_path.clear();
+  }
+  else
+  {
     const AssetTicket metadata = ao_app->webcache()->requestExact(
         relativePath + ".ini", FetchPriority::Low);
-    if (metadata.state == AssetAvailability::Pending) {
+    if (metadata.state == AssetAvailability::Pending)
+    {
       m_pending_paths.insert(metadata.relativePath);
     }
   }
-  else if (m_pending_paths.remove(relativePath)) {
-    is_metadata = relativePath.endsWith(".ini");
-  }
-  else {
-    return;
-  }
-  if (is_metadata) {
-    last_path.clear();
-  }
-  if (m_reload_on_finish) {
+  if (m_reload_on_finish)
+  {
     load_image(m_request_filename, m_request_char, duration, m_request_preanim);
   }
 }
 
 void CharLayer::on_webcache_download_failed(const QString &relativePath)
 {
-  bool was_asset = false;
-  if (m_pending_asset.subscription != 0
-      && relativePath == m_pending_asset.relativePath) {
-    m_pending_asset = {};
-    was_asset = true;
-  }
-  else if (!m_pending_paths.remove(relativePath)) {
+  if (!m_pending_paths.remove(relativePath))
+  {
     return;
   }
-  if (!was_asset && relativePath.endsWith(".ini")) {
+  if (relativePath.endsWith(".ini"))
+  {
     return;
   }
-  if (m_reload_on_finish) {
+  if (m_reload_on_finish)
+  {
     load_image(m_request_filename, m_request_char, duration, m_request_preanim);
   }
 }

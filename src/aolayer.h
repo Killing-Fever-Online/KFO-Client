@@ -243,7 +243,6 @@ private:
   QString m_request_char;
   bool m_request_preanim = false;
   bool m_reload_on_finish = true;
-  AssetTicket m_pending_asset;
   QSet<QString> m_pending_paths;
 
   void on_animation_ready() override;

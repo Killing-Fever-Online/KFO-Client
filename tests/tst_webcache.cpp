@@ -22,6 +22,7 @@ private slots:
   void missingRemoteFileFailsAndCoolsDown();
   void releaseStopsWaitingTransfer();
   void sharedTicketSurvivesFirstRelease();
+  void independentRequestsCompleteTogether();
   void directoryListingParsesIndex();
 
 private:
@@ -201,6 +202,35 @@ void TestWebCache::sharedTicketSurvivesFirstRelease()
   QCOMPARE(readFile(cacheFilePath(QStringLiteral("shared.webp"))),
            QByteArrayLiteral("shared-data"));
   m_cache->release(second);
+  QCOMPARE(m_cache->pendingDownloads(), 0);
+}
+
+void TestWebCache::independentRequestsCompleteTogether()
+{
+  m_server->respond(QStringLiteral("/base/one.webp"), 200,
+                    QByteArrayLiteral("one-data"), 150);
+  m_server->respond(QStringLiteral("/base/two.webp"), 200,
+                    QByteArrayLiteral("two-data"), 150);
+  QSignalSpy files(m_cache.get(), &WebCache::fileDownloaded);
+  QSignalSpy failed(m_cache.get(), &WebCache::downloadFailed);
+
+  const AssetTicket one =
+      m_cache->requestExact(QStringLiteral("one.webp"), FetchPriority::High);
+  const AssetTicket two =
+      m_cache->requestExact(QStringLiteral("two.webp"), FetchPriority::High);
+  QCOMPARE(one.state, AssetAvailability::Pending);
+  QCOMPARE(two.state, AssetAvailability::Pending);
+  QCOMPARE(m_cache->pendingDownloads(), 2);
+
+  QTRY_COMPARE_WITH_TIMEOUT(files.count(), 2, 5000);
+  QCOMPARE(failed.count(), 0);
+  QStringList downloaded;
+  for (int i = 0; i < files.count(); ++i) {
+    downloaded.append(files.at(i).at(0).toString());
+  }
+  downloaded.sort();
+  QCOMPARE(downloaded, QStringList({QStringLiteral("one.webp"),
+                                    QStringLiteral("two.webp")}));
   QCOMPARE(m_cache->pendingDownloads(), 0);
 }
 
