@@ -2681,8 +2681,8 @@ bool Courtroom::prefetch_pending_chatmessage_assets()
   if (current_side.isEmpty()) {
       side = ao_app->get_char_side(pending_chatmessage[CHAR_NAME]);
   }
-  dl_count += ui_vp_background->download_image(side);
-  dl_count += ui_vp_desk->download_image(side, true);
+  dl_count += ui_vp_background->prefetch_image(side);
+  dl_count += ui_vp_desk->prefetch_image(side, true);
 
   // download their char ini
   {

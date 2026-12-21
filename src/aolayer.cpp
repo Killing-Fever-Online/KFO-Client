@@ -152,7 +152,8 @@ void AOLayer::move_and_center(int ax, int ay)
     center_pixmap();
 }
 
-bool BackgroundLayer::ensure_positions_ini(const QString &p_position, bool p_desk)
+bool BackgroundLayer::ensure_positions_ini(const QString &p_position, bool p_desk,
+                                           bool present)
 {
   const VPath ini_path = ao_app->get_background_path("positions.ini");
 
@@ -169,10 +170,8 @@ bool BackgroundLayer::ensure_positions_ini(const QString &p_position, bool p_des
     return false;
   }
 
-  m_pending_position = p_position;
-  m_pending_desk = p_desk;
   m_pending_metadata_path.clear();
-  m_pending_path = ticket.relativePath;
+  m_pending.begin(p_position, p_desk, ticket.relativePath, present);
   return true;
 }
 
@@ -186,7 +185,8 @@ QString BackgroundLayer::resolve_image(const VPath &path) const
   return resolved;
 }
 
-bool BackgroundLayer::download_image(QString p_position, bool p_desk)
+bool BackgroundLayer::request_position(const QString &p_position, bool p_desk,
+                                       bool present)
 {
   if (!ao_app->webcache()->remoteAssetsActive())
   {
@@ -194,7 +194,7 @@ bool BackgroundLayer::download_image(QString p_position, bool p_desk)
   }
 
   // Fetch positions.ini first when it isn't available locally or in cache.
-  if (ensure_positions_ini(p_position, p_desk))
+  if (ensure_positions_ini(p_position, p_desk, present))
   {
     return true;
   }
@@ -218,10 +218,8 @@ bool BackgroundLayer::download_image(QString p_position, bool p_desk)
         : ao_app->webcache()->requestExact(relative_path, FetchPriority::High);
     if (ticket.state == AssetAvailability::Pending)
     {
-      m_pending_position = p_position;
-      m_pending_desk = p_desk;
       m_pending_metadata_path.clear();
-      m_pending_path = ticket.relativePath;
+      m_pending.begin(p_position, p_desk, ticket.relativePath, present);
       return true;
     }
     if (ticket.state == AssetAvailability::Cached)
@@ -230,6 +228,22 @@ bool BackgroundLayer::download_image(QString p_position, bool p_desk)
     }
   }
   return false;
+}
+
+bool BackgroundLayer::download_image(QString p_position, bool p_desk)
+{
+  return request_position(p_position, p_desk, true);
+}
+
+bool BackgroundLayer::prefetch_image(const QString &p_position, bool p_desk)
+{
+  if (request_position(p_position, p_desk, false))
+  {
+    return true;
+  }
+  // The image is cached; keep the message back until the animation metadata
+  // requested with it is local too so the first playback already reads it.
+  return !m_pending_metadata_path.isEmpty();
 }
 
 void BackgroundLayer::load_image(QString p_position, bool p_desk)
@@ -286,8 +300,7 @@ void BackgroundLayer::on_webcache_file_downloaded(const QString &relativePath)
 {
   if (consume_animation_metadata(relativePath))
   {
-    last_path.clear();
-    load_image(m_pending_position, m_pending_desk);
+    reload_if_presenting();
     return;
   }
 
@@ -295,41 +308,52 @@ void BackgroundLayer::on_webcache_file_downloaded(const QString &relativePath)
       ao_app->get_background_path("design.ini").toQString()).toLower();
   if (relativePath == design_path)
   {
-    if (!m_pending_position.isEmpty())
-    {
-      last_path.clear();
-      load_image(m_pending_position, m_pending_desk);
-    }
+    reload_if_presenting();
     return;
   }
 
-  if (relativePath != m_pending_path)
+  if (!m_pending.finish(relativePath))
   {
     return;
   }
-
-  const QString position = m_pending_position;
-  const bool desk = m_pending_desk;
-  m_pending_path.clear();
   request_animation_metadata(relativePath);
-  load_image(position, desk);
+  // A warm-up download only fills the cache; load_image() at message time
+  // performs the visible swap.
+  if (m_pending.isPresenting())
+  {
+    const BackgroundPending::Request request = m_pending.request();
+    load_image(request.position, request.desk);
+  }
 }
 
 void BackgroundLayer::on_webcache_download_failed(const QString &relativePath)
 {
   if (consume_animation_metadata(relativePath))
   {
+    m_pending.clearPresentation();
     return;
   }
-  if (relativePath != m_pending_path)
+  if (!m_pending.finish(relativePath))
   {
     return;
   }
+  if (m_pending.isPresenting())
+  {
+    const BackgroundPending::Request request = m_pending.request();
+    load_image(request.position, request.desk);
+  }
+}
 
-  const QString position = m_pending_position;
-  const bool desk = m_pending_desk;
-  m_pending_path.clear();
-  load_image(position, desk);
+void BackgroundLayer::reload_if_presenting()
+{
+  if (!m_pending.isPresenting() || m_pending.request().position.isEmpty())
+  {
+    return;
+  }
+  const BackgroundPending::Request request = m_pending.request();
+  m_pending.clearPresentation();
+  last_path.clear();
+  load_image(request.position, request.desk);
 }
 
 AssetTicket CharLayer::request_sprite(const QString &p_filename,

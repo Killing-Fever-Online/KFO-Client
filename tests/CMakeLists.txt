@@ -85,6 +85,17 @@ target_link_libraries(tst_assetpath PRIVATE Qt6::Core Qt6::Test)
 
 add_test(NAME tst_assetpath COMMAND tst_assetpath)
 
+qt_add_executable(tst_backgroundpending
+  tst_backgroundpending.cpp
+  ../src/backgroundpending.cpp
+  ../src/backgroundpending.h
+)
+
+target_include_directories(tst_backgroundpending PRIVATE ../src)
+target_link_libraries(tst_backgroundpending PRIVATE Qt6::Core Qt6::Test)
+
+add_test(NAME tst_backgroundpending COMMAND tst_backgroundpending)
+
 qt_add_executable(tst_emotepage
   tst_emotepage.cpp
   ../src/emotepage.cpp

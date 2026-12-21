@@ -44,6 +44,11 @@ AOCharButton::AOCharButton(QWidget *parent, AOApplication *p_ao_app, int x_pos,
   ui_icon->resize(size, size);
   ui_icon->move(0, 0);
   ui_icon->setAttribute(Qt::WA_TransparentForMouseEvents);
+  // Characters without a char_icon show their raw name in the cell. The label
+  // is a themed QLabel so the theme's text colour applies to it.
+  ui_icon->setAlignment(Qt::AlignCenter);
+  ui_icon->setWordWrap(true);
+  ui_icon->setTextFormat(Qt::PlainText);
   ui_icon->hide();
 
   ui_taken = new AOImage(this, ao_app, true);
@@ -234,14 +239,16 @@ void AOCharButton::finish_icon_load(QFutureWatcher<SpriteAnimation> *watcher,
 void AOCharButton::apply_icon(const QPixmap &pixmap)
 {
   if (!pixmap.isNull()) {
+    ui_icon->setText(QString());
     ui_icon->setPixmap(pixmap);
-    ui_icon->show();
-    this->setText(QString());
   }
   else {
-    ui_icon->hide();
-    this->setText(character);
+    // No char_icon in the asset pack: show the raw character name so the cell
+    // reads as a named placeholder instead of a blank box.
+    ui_icon->setPixmap(QPixmap());
+    ui_icon->setText(character);
   }
+  ui_icon->show();
 }
 
 #if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)

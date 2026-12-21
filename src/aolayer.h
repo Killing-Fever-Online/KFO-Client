@@ -1,6 +1,7 @@
 #ifndef AOLAYER_H
 #define AOLAYER_H
 
+#include "backgroundpending.h"
 #include "spriteanimation.h"
 #include "webcache.h"
 
@@ -185,9 +186,14 @@ public:
   // Returns true if a download was started (or is already in flight).
   // The exact filenames come from positions.ini when available.
   bool download_image(QString p_position, bool p_desk = false);
+  // Warms the background of an upcoming message without changing what is on
+  // screen; the swap happens in set_scene()'s load_image() when the message
+  // displays. Stays true while the downloaded image's animation metadata is
+  // still on its way as well.
+  bool prefetch_image(const QString &p_position, bool p_desk = false);
 
   void load_image(QString p_position, bool p_desk = false);
-  bool hasPendingDownload() const { return !m_pending_path.isEmpty(); }
+  bool hasPendingDownload() const { return m_pending.isWaiting(); }
 signals:
   void hide_void();
 protected slots:
@@ -195,14 +201,18 @@ protected slots:
 private:
   // Ensures positions.ini is available before resolving a background.
   // Returns true while the positions.ini download is started or in flight.
-  bool ensure_positions_ini(const QString &p_position, bool p_desk);
+  bool ensure_positions_ini(const QString &p_position, bool p_desk, bool present);
+  // Starts the first missing download for a position. present marks requests
+  // made to show the background now (load_image) instead of cache warm-ups.
+  bool request_position(const QString &p_position, bool p_desk, bool present);
+  // Reloads the pending position after its metadata arrived, but only when a
+  // display request is waiting for it.
+  void reload_if_presenting();
   QString resolve_image(const VPath &path) const;
   void on_webcache_file_downloaded(const QString &relativePath);
   void on_webcache_download_failed(const QString &relativePath);
 
-  QString m_pending_position;
-  bool m_pending_desk = false;
-  QString m_pending_path;
+  BackgroundPending m_pending;
 };
 
 class CharLayer : public AOLayer {
