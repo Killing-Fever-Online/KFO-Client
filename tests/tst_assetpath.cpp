@@ -11,6 +11,7 @@ private slots:
   void encodeUrlPathPreservesServerSafeCharacters();
   void encodeUrlPathEncodesSpacesAndUnicode();
   void lookupKeyAndInvalidationPrefix();
+  void lookupKeyCleansDotDotSegments();
 };
 
 void TestAssetPath::normalizeRelativeCleansAndLowercases()
@@ -69,6 +70,19 @@ void TestAssetPath::lookupKeyAndInvalidationPrefix()
            QStringLiteral("characters/x/"));
   QCOMPARE(AssetPath::invalidationPrefix(QStringLiteral("iniswaps.ini"), separator),
            QStringLiteral("iniswaps.ini") + QChar(separator));
+}
+
+void TestAssetPath::lookupKeyCleansDotDotSegments()
+{
+  const QStringList suffixes = {QStringLiteral(".opus")};
+  QCOMPARE(AssetPath::makeLookupKey(
+               QStringLiteral("sounds/general/../blips/male"), suffixes),
+           QStringLiteral("sounds/blips/male") + QChar(0x1f)
+               + QStringLiteral(".opus"));
+  QCOMPARE(AssetPath::makeLookupKey(
+               QStringLiteral("https://miku.pizza/base/x.opus"), suffixes),
+           QStringLiteral("https://miku.pizza/base/x.opus") + QChar(0x1f)
+               + QStringLiteral(".opus"));
 }
 
 QTEST_GUILESS_MAIN(TestAssetPath)

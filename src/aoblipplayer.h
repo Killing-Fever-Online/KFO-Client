@@ -40,11 +40,10 @@ private:
   QString m_current_char;
   QString m_current_path;
   QString m_pending_char;
-  QString m_pending_path;
+  quint64 m_pending_probe = 0;
 
 private slots:
-  void on_webcache_file_downloaded(const QString &relativePath);
-  void on_webcache_download_failed(const QString &relativePath);
+  void on_webcache_probe_finished(quint64 probe, const QString &relativePath);
 };
 
 #endif // AOBLIPPLAYER_H

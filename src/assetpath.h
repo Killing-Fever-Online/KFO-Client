@@ -15,7 +15,9 @@ QString normalizeRelative(const QString &relativePath);
 // encodeURI-compatible characters (such as ! ' ( ) *) that servers rely on.
 QString encodeUrlPath(const QString &path);
 
-// Builds the cache lookup key for a virtual path and its suffix list.
+// Builds the cache lookup key for a virtual path and its suffix list. Relative
+// paths are cleaned first so ".." spellings share a key with their canonical
+// form and invalidate together.
 QString makeLookupKey(const QString &vpath, const QStringList &suffixes);
 
 // Directory prefix used to invalidate cached lookups. Files without a

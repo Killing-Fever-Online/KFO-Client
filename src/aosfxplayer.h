@@ -47,11 +47,10 @@ private:
 
   HSTREAM m_stream_list[5];
 
-  QHash<QString, PendingSfx> m_pending_sfx;
+  QHash<quint64, PendingSfx> m_pending_sfx;
 
 private slots:
-  void on_webcache_file_downloaded(const QString &relativePath);
-  void on_webcache_download_failed(const QString &relativePath);
+  void on_webcache_probe_finished(quint64 probe, const QString &relativePath);
 };
 
 #endif // AOSFXPLAYER_H

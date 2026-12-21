@@ -5,6 +5,19 @@
 
 namespace AssetPath {
 
+namespace {
+// Collapses "." and ".." segments so lookups spelled with a detour (such as
+// the legacy blips path "sounds/general/../blips/male") share one cache key
+// with the canonical path. URLs are kept intact.
+QString canonicalLookupVPath(const QString &vpath)
+{
+  if (vpath.isEmpty() || vpath.contains("://")) {
+    return vpath;
+  }
+  return QDir::cleanPath(vpath);
+}
+} // namespace
+
 QString normalizeRelative(const QString &relativePath)
 {
   if (relativePath.isEmpty() || relativePath.startsWith('/')
@@ -40,7 +53,8 @@ QString encodeUrlPath(const QString &path)
 QString makeLookupKey(const QString &vpath, const QStringList &suffixes)
 {
   constexpr char16_t separator = 0x1f;
-  return vpath + QChar(separator) + suffixes.join(QChar(separator));
+  return canonicalLookupVPath(vpath) + QChar(separator)
+      + suffixes.join(QChar(separator));
 }
 
 QString invalidationPrefix(const QString &relativePath, char16_t separator)

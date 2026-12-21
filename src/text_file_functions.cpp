@@ -522,7 +522,7 @@ QString AOApplication::get_blips(QString p_char)
   return f_result;
 }
 
-QString AOApplication::download_blips(QString p_char)
+AssetProbeTicket AOApplication::download_blips(QString p_char)
 {
   const QString f_result = get_blip_name(p_char);
   const QVector<VPath> pathlist = {

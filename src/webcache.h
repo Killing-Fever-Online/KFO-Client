@@ -7,6 +7,7 @@
 
 #include <QDateTime>
 #include <QHash>
+#include <QList>
 #include <QObject>
 #include <QString>
 #include <QStringList>
@@ -23,6 +24,18 @@ struct AssetTicket
 
   bool isPending() const { return state == AssetAvailability::Pending; }
   bool isAvailable() const { return state != AssetAvailability::Missing; }
+};
+
+// Result of probing several alternative base paths for the same logical asset.
+// While Pending, probe identifies the race for probeFinished(); relativePath is
+// only filled in for Cached results.
+struct AssetProbeTicket
+{
+  AssetAvailability state = AssetAvailability::Missing;
+  QString relativePath;
+  quint64 probe = 0;
+
+  bool isPending() const { return state == AssetAvailability::Pending; }
 };
 
 class WebCache : public QObject
@@ -45,6 +58,15 @@ public:
                            FetchPriority priority = FetchPriority::Normal);
   AssetTicket requestExact(const QString &relativePath,
                            FetchPriority priority = FetchPriority::Normal);
+  // Resolves the first available candidate across alternative base paths (each
+  // expanded through the advertised extensions for assetClass). Candidates are
+  // probed concurrently and the window grows as they fail; the first cached or
+  // downloaded file wins and the remaining probes are released. Completion is
+  // always reported through probeFinished(), with an empty path when every
+  // candidate failed or the probe was aborted.
+  AssetProbeTicket requestFirstAvailable(
+      AssetClass assetClass, const QStringList &basePaths,
+      FetchPriority priority = FetchPriority::Normal);
   // Drops one waiter for a pending ticket. When the last waiter leaves, queued
   // work is removed and an in-flight transfer is aborted.
   void release(const AssetTicket &ticket);
@@ -68,6 +90,9 @@ public:
 signals:
   void fileDownloaded(const QString &relativePath);
   void downloadFailed(const QString &relativePath);
+  // relativePath is the winning candidate, or empty when the probe found no
+  // candidate at all.
+  void probeFinished(quint64 probe, const QString &relativePath);
   void directoryDownloaded(const QString &relativePath, const QStringList &files);
   // Includes immediate subdirectory names for recursive asset pickers.
   void directoryListingDownloaded(const QString &relativePath,
@@ -82,6 +107,23 @@ private slots:
   void onWorkerFinished(const WebCacheResult &result);
 
 private:
+  struct ActiveProbe
+  {
+    QString name;
+    QStringList candidates;
+    int nextIndex = 0;
+    int inFlight = 0;
+    int window = 0;
+    FetchPriority priority = FetchPriority::Normal;
+    QHash<QString, AssetTicket> active;
+  };
+
+  struct ProbeFailureResult
+  {
+    bool wasCandidate = false;
+    QList<quint64> finished;
+  };
+
   AssetTicket submit(const WebCacheRequest &request, FetchPriority priority);
   void pumpTransfers();
   void dispatchTransfer(const WebCacheRequest &request);
@@ -91,6 +133,10 @@ private:
   void onDirectoryFinished(const WebCacheResult &result);
   void onExtensionsFinished(const WebCacheResult &result);
   void dispatch(WebCacheWorker *worker, const WebCacheRequest &request);
+  void startProbeCandidates(quint64 probe);
+  QList<quint64> onProbeCandidateSucceeded(const QString &relativePath);
+  ProbeFailureResult onProbeCandidateFailed(const QString &relativePath);
+  void abortAllProbes();
   bool isExpired(const QString &localPath) const;
   bool isCoolingDown(const QString &relativePath) const;
   void expireFailures();
@@ -115,6 +161,8 @@ private:
   quint64 m_next_directory_attempt_id = 0;
   QHash<QString, QDateTime> m_failed_downloads;
   QHash<QString, quint64> m_pending_directories;
+  QHash<quint64, ActiveProbe> m_probes;
+  quint64 m_next_probe_id = 0;
 };
 
 #endif // WEBCACHE_H

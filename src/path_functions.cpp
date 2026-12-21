@@ -538,40 +538,56 @@ QString AOApplication::get_sfx(QString p_sfx, QString p_misc, QString p_characte
   return ret;
 }
 
-QString AOApplication::download_sfx(QString p_sfx, QString p_misc, QString p_character)
+AssetProbeTicket AOApplication::download_sfx(QString p_sfx, QString p_misc, QString p_character)
 {
   return download_audio_asset(get_sfx_paths(p_sfx, p_misc, p_character),
                               AssetClass::Sfx);
 }
 
-QString AOApplication::download_audio_asset(const QVector<VPath> &pathlist,
-                                            AssetClass assetClass)
+AssetProbeTicket AOApplication::download_audio_asset(const QVector<VPath> &pathlist,
+                                                     AssetClass assetClass)
 {
   if (!webcache()->remoteAssetsActive())
   {
-    return QString();
+    return {};
   }
 
+  // Resolve locally first: a file in any fallback location (for example the
+  // default theme's sounds) needs no download at all.
   for (const VPath &path : pathlist)
   {
     if (!get_sfx_suffix(path).isEmpty())
     {
-      return QString();
-    }
-
-    const AssetTicket ticket =
-        webcache()->requestAsset(assetClass, path.toQString());
-    if (ticket.state == AssetAvailability::Pending)
-    {
-      return ticket.relativePath;
-    }
-    if (ticket.state == AssetAvailability::Cached)
-    {
-      return QString();
+      return {AssetAvailability::Cached, QString(), 0};
     }
   }
 
-  return QString();
+  QStringList basePaths;
+  basePaths.reserve(pathlist.size());
+  for (const VPath &path : pathlist)
+  {
+    basePaths.append(path.toQString());
+  }
+  if (basePaths.isEmpty())
+  {
+    return {};
+  }
+
+  const QString probeKey = QString::number(static_cast<int>(assetClass))
+      + QChar(0x1f) + basePaths.join(QChar(0x1f));
+  const auto pending = m_pending_audio_probes.constFind(probeKey);
+  if (pending != m_pending_audio_probes.constEnd())
+  {
+    return {AssetAvailability::Pending, QString(), pending.value()};
+  }
+
+  const AssetProbeTicket ticket =
+      webcache()->requestFirstAvailable(assetClass, basePaths);
+  if (ticket.state == AssetAvailability::Pending)
+  {
+    m_pending_audio_probes.insert(probeKey, ticket.probe);
+  }
+  return ticket;
 }
 
 QString AOApplication::get_case_sensitive_path(QString p_file)

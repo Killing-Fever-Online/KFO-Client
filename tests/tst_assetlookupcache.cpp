@@ -8,6 +8,7 @@ class TestAssetLookupCache : public QObject {
 private slots:
   void caseMismatchedDirectoryInvalidatesCachedMiss();
   void invalidationClearsSuffixVariantsInSameDirectory();
+  void invalidationClearsDotDotLookupSpelling();
   void invalidationKeepsOtherDirectoriesAndTopLevelFiles();
   void foundEntryExpiresAndRevalidates();
   void storeFoundReplacesMissing();
@@ -44,6 +45,26 @@ void TestAssetLookupCache::invalidationClearsSuffixVariantsInSameDirectory()
                         {QStringLiteral(".png")}, 0).state,
            AssetLookupCache::Lookup::State::Unknown);
   QCOMPARE(cache.lookup(QStringLiteral("characters/x/emotes/neutral"), {}, 0).state,
+           AssetLookupCache::Lookup::State::Unknown);
+}
+
+void TestAssetLookupCache::invalidationClearsDotDotLookupSpelling()
+{
+  AssetLookupCache cache;
+  const QStringList suffixes = {QStringLiteral(".opus"), QStringLiteral(".ogg"),
+                                QStringLiteral(".mp3"), QStringLiteral(".wav")};
+  // Blips resolve through the legacy "../blips/<name>" spelling of the vpath,
+  // while the downloaded file lands at sounds/blips/<name>.opus.
+  const QString spelled = QStringLiteral("sounds/general/../blips/male");
+  cache.storeMissing(spelled, suffixes);
+  QCOMPARE(cache.lookup(spelled, suffixes, 0).state,
+           AssetLookupCache::Lookup::State::Missing);
+
+  cache.invalidatePath(QStringLiteral("sounds/blips/male.opus"));
+
+  QCOMPARE(cache.lookup(spelled, suffixes, 0).state,
+           AssetLookupCache::Lookup::State::Unknown);
+  QCOMPARE(cache.lookup(QStringLiteral("sounds/blips/male"), suffixes, 0).state,
            AssetLookupCache::Lookup::State::Unknown);
 }
 

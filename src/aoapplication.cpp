@@ -82,6 +82,18 @@ AOApplication::AOApplication(int &argc, char **argv) : QApplication(argc, argv)
             dir_listing_cache.clear();
             dir_listing_exist_cache.clear();
           });
+  connect(m_webcache, &WebCache::probeFinished, this,
+          [this](quint64 probe, const QString &) {
+            for (auto it = m_pending_audio_probes.begin();
+                 it != m_pending_audio_probes.end();) {
+              if (it.value() == probe) {
+                it = m_pending_audio_probes.erase(it);
+              }
+              else {
+                ++it;
+              }
+            }
+          });
 
   m_mounts = new MountManager(this);
   m_mounts->initialize();

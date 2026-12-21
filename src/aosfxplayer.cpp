@@ -7,8 +7,7 @@ AOSfxPlayer::AOSfxPlayer(QWidget *parent, AOApplication *p_ao_app)
   m_parent = parent;
   ao_app = p_ao_app;
 
-  connect(ao_app->webcache(), &WebCache::fileDownloaded, this, &AOSfxPlayer::on_webcache_file_downloaded);
-  connect(ao_app->webcache(), &WebCache::downloadFailed, this, &AOSfxPlayer::on_webcache_download_failed);
+  connect(ao_app->webcache(), &WebCache::probeFinished, this, &AOSfxPlayer::on_webcache_probe_finished);
 }
 
 void AOSfxPlayer::clear()
@@ -33,14 +32,14 @@ void AOSfxPlayer::play(QString p_sfx, QString p_character, QString p_misc)
   QString path = ao_app->get_sfx(p_sfx, p_misc, p_character);
   if (path.isEmpty())
   {
-    const QString lowerPath = ao_app->download_sfx(p_sfx, p_misc, p_character);
-    if (!lowerPath.isEmpty())
+    const AssetProbeTicket probe = ao_app->download_sfx(p_sfx, p_misc, p_character);
+    if (probe.state == AssetAvailability::Pending)
     {
       PendingSfx pending;
       pending.sfx = p_sfx;
       pending.character = p_character;
       pending.misc = p_misc;
-      m_pending_sfx.insert(lowerPath, pending);
+      m_pending_sfx.insert(probe.probe, pending);
       return;
     }
     path = ao_app->get_sfx(p_sfx, p_misc, p_character);
@@ -124,9 +123,9 @@ void AOSfxPlayer::set_looping(bool toggle, int channel)
   }
 }
 
-void AOSfxPlayer::on_webcache_file_downloaded(const QString &relativePath)
+void AOSfxPlayer::on_webcache_probe_finished(quint64 probe, const QString &relativePath)
 {
-  auto it = m_pending_sfx.find(relativePath);
+  auto it = m_pending_sfx.find(probe);
   if (it == m_pending_sfx.end())
   {
     return;
@@ -134,19 +133,10 @@ void AOSfxPlayer::on_webcache_file_downloaded(const QString &relativePath)
 
   const PendingSfx pending = it.value();
   m_pending_sfx.erase(it);
-  play(pending.sfx, pending.character, pending.misc);
-}
-
-void AOSfxPlayer::on_webcache_download_failed(const QString &relativePath)
-{
-  auto it = m_pending_sfx.find(relativePath);
-  if (it == m_pending_sfx.end())
+  if (relativePath.isEmpty())
   {
     return;
   }
-
-  const PendingSfx pending = it.value();
-  m_pending_sfx.erase(it);
-  // Re-run resolution so the next advertised extension can be attempted.
+  // The sound is cached now; play() resolves it locally.
   play(pending.sfx, pending.character, pending.misc);
 }

@@ -5,6 +5,7 @@
 #include "assetformats.h"
 #include "assetlookupcache.h"
 #include "inifilecache.h"
+#include "webcache.h"
 #include "aopacket.h"
 #include "datatypes.h"
 #include "demoserver.h"
@@ -38,7 +39,6 @@ class NetworkManager;
 class Lobby;
 class Courtroom;
 class Options;
-class WebCache;
 class MountManager;
 class PackageInstaller;
 class ArchiveDropHandler;
@@ -198,7 +198,7 @@ public:
   QString get_image(QString p_element, QString p_theme="", QString p_subtheme="", QString p_default_theme="", QString p_misc="", QString p_character="", QString p_placeholder="", bool static_image=false);
   QVector<VPath> get_sfx_paths(QString p_sfx, QString p_misc="", QString p_character="");
   QString get_sfx(QString p_sfx, QString p_misc="", QString p_character="");
-  QString download_sfx(QString p_sfx, QString p_misc="", QString p_character="");
+  AssetProbeTicket download_sfx(QString p_sfx, QString p_misc="", QString p_character="");
   QString get_pos_path(const QString& pos, bool desk = false);
   QVector<VPath> get_pos_paths(const QString& pos, bool desk = false);
   // pre-2.8 old style pos handling
@@ -387,7 +387,7 @@ public:
   // Returns p_char's blips (previously called their "gender")
   QString get_blips(QString p_char);
   QString get_blip_name(QString p_char);
-  QString download_blips(QString p_char);
+  AssetProbeTicket download_blips(QString p_char);
 
   // Get a property of a given emote, or get it from "options" if emote doesn't have it
   QString get_emote_property(QString p_char, QString p_emote, QString p_property);
@@ -451,8 +451,8 @@ private:
                                                 bool default_folder = false);
   QVector<VPath> get_pos_server_overlay_paths(const QString &pos);
   void requestExactPaths(const QVector<VPath> &pathlist);
-  QString download_audio_asset(const QVector<VPath> &pathlist,
-                               AssetClass assetClass);
+  AssetProbeTicket download_audio_asset(const QVector<VPath> &pathlist,
+                                        AssetClass assetClass);
 
   // While extensions.json is being fetched, server packets are held back so no
   // asset is resolved with built-in fallbacks before the manifest is known.
@@ -474,6 +474,9 @@ private:
   IniFileCache m_ini_cache;
   QHash<QString, QString> dir_listing_cache;
   QSet<QString> dir_listing_exist_cache;
+  // In-flight audio probes keyed by their pathlist so repeated resolution of
+  // the same sound joins the running probe instead of restarting it.
+  QHash<QString, quint64> m_pending_audio_probes;
 
   bool m_reconnecting = false;
 

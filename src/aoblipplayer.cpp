@@ -7,8 +7,7 @@ AOBlipPlayer::AOBlipPlayer(QWidget *parent, AOApplication *p_ao_app)
   m_parent = parent;
   ao_app = p_ao_app;
 
-  connect(ao_app->webcache(), &WebCache::fileDownloaded, this, &AOBlipPlayer::on_webcache_file_downloaded);
-  connect(ao_app->webcache(), &WebCache::downloadFailed, this, &AOBlipPlayer::on_webcache_download_failed);
+  connect(ao_app->webcache(), &WebCache::probeFinished, this, &AOBlipPlayer::on_webcache_probe_finished);
 }
 
 AOBlipPlayer::~AOBlipPlayer()
@@ -24,18 +23,18 @@ void AOBlipPlayer::set_blips(QString p_char)
     m_current_char = p_char;
     m_current_path.clear();
     m_pending_char.clear();
-    m_pending_path.clear();
+    m_pending_probe = 0;
   }
 
   QString f_path = ao_app->get_sfx_suffix(
       ao_app->get_sounds_path(ao_app->get_blips(p_char)));
   if (f_path.isEmpty())
   {
-    const QString lowerPath = ao_app->download_blips(p_char);
-    if (!lowerPath.isEmpty())
+    const AssetProbeTicket probe = ao_app->download_blips(p_char);
+    if (probe.state == AssetAvailability::Pending)
     {
       m_pending_char = p_char;
-      m_pending_path = lowerPath;
+      m_pending_probe = probe.probe;
       return;
     }
     f_path = ao_app->get_sfx_suffix(
@@ -124,28 +123,16 @@ void AOBlipPlayer::set_volume_internal(qreal p_value)
   }
 }
 
-void AOBlipPlayer::on_webcache_file_downloaded(const QString &relativePath)
+void AOBlipPlayer::on_webcache_probe_finished(quint64 probe, const QString &relativePath)
 {
-  if (m_pending_path.isEmpty() || relativePath != m_pending_path)
+  Q_UNUSED(relativePath);
+  if (m_pending_probe == 0 || probe != m_pending_probe)
   {
     return;
   }
 
   const QString pending_char = m_pending_char;
   m_pending_char.clear();
-  m_pending_path.clear();
-  set_blips(pending_char);
-}
-
-void AOBlipPlayer::on_webcache_download_failed(const QString &relativePath)
-{
-  if (m_pending_path.isEmpty() || relativePath != m_pending_path)
-  {
-    return;
-  }
-
-  const QString pending_char = m_pending_char;
-  m_pending_char.clear();
-  m_pending_path.clear();
+  m_pending_probe = 0;
   set_blips(pending_char);
 }

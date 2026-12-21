@@ -176,6 +176,8 @@ Courtroom::Courtroom(AOApplication *p_ao_app) : QMainWindow()
           this, &Courtroom::debug_message_handler);
   connect(ao_app->webcache(), &WebCache::fileDownloaded, this, &Courtroom::on_webcache_file_downloaded);
   connect(ao_app->webcache(), &WebCache::downloadFailed, this, &Courtroom::on_webcache_download_failed);
+  connect(ao_app->webcache(), &WebCache::probeFinished, this,
+          &Courtroom::continue_chatmessage_queue);
   connect(ao_app->webcache(), &WebCache::directoryDownloaded,
           this, &Courtroom::on_custom_objections_downloaded);
   connect(ao_app->webcache(), &WebCache::directoryDownloadFailed,
@@ -2700,7 +2702,7 @@ bool Courtroom::prefetch_pending_chatmessage_assets()
   const QString message_sfx = pending_chatmessage[SFX_NAME];
   if (!message_sfx.isEmpty() && message_sfx != "1")
   {
-    dl_count += !ao_app->download_sfx(message_sfx).isEmpty();
+    dl_count += ao_app->download_sfx(message_sfx).isPending();
   }
 
   // download the shout bubble and objection sound
@@ -2709,12 +2711,12 @@ bool Courtroom::prefetch_pending_chatmessage_assets()
   get_objection_assets(pending_chatmessage[OBJECTION_MOD], objection_filename, objection_sfx);
   if (!objection_filename.isEmpty())
   {
-    dl_count += !ao_app->download_sfx(objection_sfx, ao_app->get_chat(pending_chatmessage[CHAR_NAME]), pending_chatmessage[CHAR_NAME]).isEmpty();
+    dl_count += ao_app->download_sfx(objection_sfx, ao_app->get_chat(pending_chatmessage[CHAR_NAME]), pending_chatmessage[CHAR_NAME]).isPending();
     dl_count += ui_vp_objection->download_image(objection_filename, pending_chatmessage[CHAR_NAME], ao_app->get_chat(pending_chatmessage[CHAR_NAME]), false);
   }
 
   // download the character's blips
-  dl_count += !ao_app->download_blips(pending_chatmessage[CHAR_NAME]).isEmpty();
+  dl_count += ao_app->download_blips(pending_chatmessage[CHAR_NAME]).isPending();
 
   // download the main player
   dl_count += ui_vp_player_char->download_image(pending_chatmessage[PRE_EMOTE], pending_chatmessage[CHAR_NAME], true, false);
@@ -7529,20 +7531,7 @@ void Courtroom::on_webcache_file_downloaded(const QString &relativePath)
     }
   }
 
-  // beyond this point is the message queue logic
-  if (pending_chatmessage.isEmpty())
-    return;
-
-  // Re-run resolution: a fetched positions.ini can now start the exact
-  // background downloads, and a completed background can let the message unpack.
-  if (prefetch_pending_chatmessage_assets())
-    return;
-  if (ao_app->webcache()->pendingDownloads(QStringLiteral("evidence/")) > 0)
-    return;
-
-  // Process the finalized chat message (we ran out of pending downloads)
-  unpack_chatmessage(pending_chatmessage);
-  pending_chatmessage.clear();
+  continue_chatmessage_queue();
 }
 
 void Courtroom::on_webcache_download_failed(const QString &relativePath)
@@ -7571,12 +7560,17 @@ void Courtroom::on_webcache_download_failed(const QString &relativePath)
               pending.looping, pending.channel, pending.effect_flags);
   }
 
-  // beyond this point is the message queue logic
+  continue_chatmessage_queue();
+}
+
+void Courtroom::continue_chatmessage_queue()
+{
   if (pending_chatmessage.isEmpty())
     return;
 
-  // Re-run resolution so a failed positions.ini can fall back to legacy
-  // background names, and a failed candidate can let the message unpack.
+  // Re-run resolution: a fetched positions.ini can now start the exact
+  // background downloads, a finished probe can retire a pending sound, and a
+  // completed asset can let the message unpack.
   if (prefetch_pending_chatmessage_assets())
     return;
   if (ao_app->webcache()->pendingDownloads(QStringLiteral("evidence/")) > 0)

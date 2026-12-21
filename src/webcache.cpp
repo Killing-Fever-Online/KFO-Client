@@ -11,6 +11,7 @@
 #include <QDirIterator>
 #include <QFileInfo>
 #include <QMetaObject>
+#include <QSet>
 #include <QThread>
 #include <QTimer>
 #include <QUrl>
@@ -21,6 +22,10 @@ namespace {
 constexpr quint64 independentGeneration = (std::numeric_limits<quint64>::max)();
 constexpr int transferTimeoutMs = 60000;
 constexpr int maxConcurrentTransfers = 24;
+// A probe starts with the extensions of its first alternative and widens as
+// candidates fail, so a missing early candidate does not serialize the race.
+constexpr int initialProbeWindow = 4;
+constexpr int maxProbeWindow = 16;
 
 QString withTrailingSlash(QString path)
 {
@@ -198,7 +203,12 @@ void WebCache::onAssetFinished(const WebCacheResult &result)
   if (result.succeeded()) {
     m_scheduler.completeAttempt(attemptId);
     m_failed_downloads.remove(relativePath);
+    const QList<quint64> finishedProbes =
+        onProbeCandidateSucceeded(relativePath);
     emit fileDownloaded(relativePath);
+    for (const quint64 probe : finishedProbes) {
+      emit probeFinished(probe, relativePath);
+    }
     pumpTransfers();
     return;
   }
@@ -232,10 +242,20 @@ void WebCache::onAssetFinished(const WebCacheResult &result)
   m_failed_downloads.insert(
       relativePath,
       QDateTime::currentDateTimeUtc().addMSecs(decision.failureCacheMs));
-  qWarning() << "WebCache: Download failed for" << result.request.url
-             << result.errorString << result.fileError
+  const ProbeFailureResult probeResult = onProbeCandidateFailed(relativePath);
+  if (probeResult.wasCandidate) {
+    qDebug() << "WebCache: Candidate unavailable" << relativePath
              << "status" << result.httpStatus;
+  }
+  else {
+    qWarning() << "WebCache: Download failed for" << result.request.url
+               << result.errorString << result.fileError
+               << "status" << result.httpStatus;
+  }
   emit downloadFailed(relativePath);
+  for (const quint64 probe : probeResult.finished) {
+    emit probeFinished(probe, QString());
+  }
   pumpTransfers();
 }
 
@@ -283,6 +303,95 @@ void WebCache::onExtensionsFinished(const WebCacheResult &result)
   emit extensionsLoaded();
 }
 
+void WebCache::startProbeCandidates(quint64 probe)
+{
+  auto it = m_probes.find(probe);
+  if (it == m_probes.end()) {
+    return;
+  }
+  ActiveProbe &active = it.value();
+  while (active.inFlight < active.window
+         && active.nextIndex < active.candidates.size()) {
+    const QString candidate = active.candidates.at(active.nextIndex++);
+    WebCacheRequest request;
+    request.kind = WebCacheRequest::Kind::Asset;
+    request.url = QUrl(remoteUrlFor(candidate));
+    request.localPath = localPathFor(candidate);
+    request.relativePath = candidate;
+    request.generation = m_generation;
+    request.timeoutMs = transferTimeoutMs;
+    const AssetTicket ticket = submit(request, active.priority);
+    active.active.insert(candidate, ticket);
+    ++active.inFlight;
+  }
+}
+
+QList<quint64> WebCache::onProbeCandidateSucceeded(const QString &relativePath)
+{
+  QList<quint64> finished;
+  for (auto it = m_probes.begin(); it != m_probes.end();) {
+    ActiveProbe &probe = it.value();
+    if (!probe.active.contains(relativePath)) {
+      ++it;
+      continue;
+    }
+    const QHash<QString, AssetTicket> tickets = probe.active;
+    for (auto ticket = tickets.constBegin(); ticket != tickets.constEnd();
+         ++ticket) {
+      if (ticket.key() != relativePath) {
+        release(ticket.value());
+      }
+    }
+    finished.append(it.key());
+    it = m_probes.erase(it);
+  }
+  return finished;
+}
+
+WebCache::ProbeFailureResult WebCache::onProbeCandidateFailed(
+    const QString &relativePath)
+{
+  ProbeFailureResult result;
+  QList<quint64> affected;
+  for (auto it = m_probes.constBegin(); it != m_probes.constEnd(); ++it) {
+    if (it.value().active.contains(relativePath)) {
+      affected.append(it.key());
+    }
+  }
+  for (const quint64 probeId : affected) {
+    auto it = m_probes.find(probeId);
+    if (it == m_probes.end()) {
+      continue;
+    }
+    ActiveProbe &probe = it.value();
+    probe.active.remove(relativePath);
+    probe.inFlight = qMax(0, probe.inFlight - 1);
+    probe.window = qMin(maxProbeWindow, qMax(initialProbeWindow, probe.window * 2));
+    result.wasCandidate = true;
+    startProbeCandidates(probeId);
+    if (it.value().nextIndex >= it.value().candidates.size()
+        && it.value().inFlight == 0) {
+      const QString name = it.value().name;
+      const int candidateCount =
+          static_cast<int>(it.value().candidates.size());
+      m_probes.erase(it);
+      qWarning() << "WebCache: No asset found for" << name << "- tried"
+                 << candidateCount << "candidates";
+      result.finished.append(probeId);
+    }
+  }
+  return result;
+}
+
+void WebCache::abortAllProbes()
+{
+  const QList<quint64> probes = m_probes.keys();
+  m_probes.clear();
+  for (const quint64 probe : probes) {
+    emit probeFinished(probe, QString());
+  }
+}
+
 QString WebCache::localPathFor(const QString &relativePath) const
 {
   return m_cacheRoot + m_cacheSubdir + relativePath;
@@ -316,10 +425,12 @@ bool WebCache::fetchExtensions()
   m_failed_downloads.clear();
   m_pending_directories.clear();
   if (!remoteAssetsActive()) {
+    abortAllProbes();
     m_formats.clearManifest();
     return false;
   }
   m_formats.beginFetch();
+  abortAllProbes();
 
   WebCacheRequest request;
   request.kind = WebCacheRequest::Kind::Extensions;
@@ -397,6 +508,54 @@ AssetTicket WebCache::requestExact(const QString &relativePath,
   request.generation = m_generation;
   request.timeoutMs = transferTimeoutMs;
   return submit(request, priority);
+}
+
+AssetProbeTicket WebCache::requestFirstAvailable(AssetClass assetClass,
+                                                 const QStringList &basePaths,
+                                                 FetchPriority priority)
+{
+  if (!remoteAssetsActive()) {
+    return {};
+  }
+  expireFailures();
+
+  QStringList candidates;
+  QSet<QString> seen;
+  for (const QString &basePath : basePaths) {
+    const QString normalizedBase = AssetPath::normalizeRelative(basePath);
+    if (normalizedBase.isEmpty()) {
+      continue;
+    }
+    const QStringList expanded =
+        m_formats.candidates(normalizedBase, assetClass);
+    for (const QString &candidate : expanded) {
+      const QString lowerPath = AssetPath::normalizeRelative(candidate);
+      if (lowerPath.isEmpty() || seen.contains(lowerPath)
+          || isCoolingDown(lowerPath)) {
+        continue;
+      }
+      seen.insert(lowerPath);
+      const QString localPath = localPathFor(lowerPath);
+      if (file_exists(localPath) && !isExpired(localPath)) {
+        return {AssetAvailability::Cached, lowerPath, 0};
+      }
+      candidates.append(lowerPath);
+    }
+  }
+  if (candidates.isEmpty()) {
+    return {};
+  }
+
+  ActiveProbe probe;
+  probe.name = basePaths.first();
+  probe.candidates = candidates;
+  probe.window =
+      qMin(initialProbeWindow, static_cast<int>(candidates.size()));
+  probe.priority = priority;
+  const quint64 probeId = ++m_next_probe_id;
+  m_probes.insert(probeId, probe);
+  startProbeCandidates(probeId);
+  return {AssetAvailability::Pending, QString(), probeId};
 }
 
 bool WebCache::requestDirectory(const QString &relativePath, int maxFiles)
@@ -618,6 +777,7 @@ void WebCache::clearCache()
     qWarning() << "WebCache: Failed to clear cache directory";
   }
   m_failed_downloads.clear();
+  abortAllProbes();
   emit cacheCleared();
 }
 

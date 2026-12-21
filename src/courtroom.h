@@ -1210,6 +1210,8 @@ private slots:
   // Starts webcache downloads for pending_chatmessage.
   // Returns true if at least one download was started.
   bool prefetch_pending_chatmessage_assets();
+  // Unpacks pending_chatmessage once every prefetched asset is resolved.
+  void continue_chatmessage_queue();
 
   void preview_emote(QString emote);
   void update_emote_preview();

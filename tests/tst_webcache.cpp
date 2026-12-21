@@ -24,6 +24,9 @@ private slots:
   void sharedTicketSurvivesFirstRelease();
   void independentRequestsCompleteTogether();
   void directoryListingParsesIndex();
+  void probeRacesCandidatesAndResolvesFirstHit();
+  void probeReportsFailureWhenEveryCandidateFails();
+  void probeReleasesRemainingCandidatesAfterHit();
 
 private:
   QString cacheFilePath(const QString &relativePath) const;
@@ -247,6 +250,115 @@ void TestWebCache::directoryListingParsesIndex()
   QCOMPARE(args.at(0).toString(), QStringLiteral("evidence"));
   QCOMPARE(args.at(1).toStringList(), QStringList({QStringLiteral("1.png")}));
   QCOMPARE(args.at(2).toStringList(), QStringList({QStringLiteral("folder")}));
+}
+
+void TestWebCache::probeRacesCandidatesAndResolvesFirstHit()
+{
+  const QStringList candidates = {
+      QStringLiteral("characters/x/sounds/objection.opus"),
+      QStringLiteral("characters/x/sounds/objection.mp3"),
+      QStringLiteral("characters/x/sounds/objection.wav"),
+      QStringLiteral("characters/x/sounds/objection.ogg"),
+      QStringLiteral("misc/default/objection.opus"),
+      QStringLiteral("misc/default/objection.mp3"),
+      QStringLiteral("misc/default/objection.wav"),
+      QStringLiteral("misc/default/objection.ogg"),
+  };
+  for (const QString &candidate : candidates) {
+    if (candidate == QStringLiteral("misc/default/objection.wav")) {
+      m_server->respond(QStringLiteral("/base/") + candidate, 200,
+                        QByteArrayLiteral("objection-sound"));
+    }
+    else {
+      m_server->respond(QStringLiteral("/base/") + candidate, 404,
+                        QByteArrayLiteral("missing"), 25);
+    }
+  }
+  QSignalSpy downloads(m_cache.get(), &WebCache::fileDownloaded);
+  QSignalSpy probes(m_cache.get(), &WebCache::probeFinished);
+
+  const AssetProbeTicket ticket = m_cache->requestFirstAvailable(
+      AssetClass::Sfx,
+      {QStringLiteral("characters/x/sounds/objection"),
+       QStringLiteral("misc/default/objection")});
+  QCOMPARE(ticket.state, AssetAvailability::Pending);
+  QVERIFY(ticket.probe != 0);
+
+  QTRY_COMPARE_WITH_TIMEOUT(probes.count(), 1, 5000);
+  const QList<QVariant> args = probes.takeFirst();
+  QCOMPARE(args.at(0).toULongLong(), static_cast<qulonglong>(ticket.probe));
+  QCOMPARE(args.at(1).toString(),
+           QStringLiteral("misc/default/objection.wav"));
+  QVERIFY(downloads.count() >= 1);
+  QCOMPARE(downloads.last().at(0).toString(),
+           QStringLiteral("misc/default/objection.wav"));
+  QCOMPARE(readFile(cacheFilePath(QStringLiteral("misc/default/objection.wav"))),
+           QByteArrayLiteral("objection-sound"));
+  // The winning candidate is only reached after its predecessors fail; a
+  // sequential probe would never have two requests in flight at once.
+  QVERIFY2(m_server->maxActiveRequests() >= 2,
+           qPrintable(QStringLiteral("max active requests: %1")
+                          .arg(m_server->maxActiveRequests())));
+  QTRY_COMPARE_WITH_TIMEOUT(m_cache->pendingDownloads(), 0, 5000);
+}
+
+void TestWebCache::probeReportsFailureWhenEveryCandidateFails()
+{
+  const QString base = QStringLiteral("characters/ghost/sounds/ghost");
+  for (const QString &extension : {QStringLiteral(".opus"), QStringLiteral(".mp3"),
+                                   QStringLiteral(".wav"), QStringLiteral(".ogg")}) {
+    m_server->respond(QStringLiteral("/base/") + base + extension, 404,
+                      QByteArrayLiteral("missing"));
+  }
+  QSignalSpy probes(m_cache.get(), &WebCache::probeFinished);
+
+  const AssetProbeTicket ticket =
+      m_cache->requestFirstAvailable(AssetClass::Sfx, {base});
+  QCOMPARE(ticket.state, AssetAvailability::Pending);
+  QVERIFY(ticket.probe != 0);
+
+  QTRY_COMPARE_WITH_TIMEOUT(probes.count(), 1, 5000);
+  const QList<QVariant> args = probes.takeFirst();
+  QCOMPARE(args.at(0).toULongLong(), static_cast<qulonglong>(ticket.probe));
+  QVERIFY(args.at(1).toString().isEmpty());
+  QTRY_COMPARE_WITH_TIMEOUT(m_cache->pendingDownloads(), 0, 5000);
+
+  // Every candidate is cooling down now, so the probe resolves as missing
+  // without touching the server again.
+  const int requestsBefore = m_server->requestedPaths().size();
+  const AssetProbeTicket second =
+      m_cache->requestFirstAvailable(AssetClass::Sfx, {base});
+  QCOMPARE(second.state, AssetAvailability::Missing);
+  QCOMPARE(second.probe, quint64(0));
+  QCOMPARE(m_server->requestedPaths().size(), requestsBefore);
+}
+
+void TestWebCache::probeReleasesRemainingCandidatesAfterHit()
+{
+  const QString fast = QStringLiteral("characters/y/sounds/objection.opus");
+  const QString slow = QStringLiteral("characters/y/sounds/objection.mp3");
+  m_server->respond(QStringLiteral("/base/") + fast, 200,
+                    QByteArrayLiteral("fast-sound"), 20);
+  m_server->respond(QStringLiteral("/base/") + slow, 200,
+                    QByteArrayLiteral("slow-sound"), 250);
+  m_server->respond(QStringLiteral("/base/characters/y/sounds/objection.wav"),
+                    200, QByteArrayLiteral("slow-sound"), 250);
+  m_server->respond(QStringLiteral("/base/characters/y/sounds/objection.ogg"),
+                    200, QByteArrayLiteral("slow-sound"), 250);
+  QSignalSpy probes(m_cache.get(), &WebCache::probeFinished);
+
+  const AssetProbeTicket ticket = m_cache->requestFirstAvailable(
+      AssetClass::Sfx, {QStringLiteral("characters/y/sounds/objection")});
+  QCOMPARE(ticket.state, AssetAvailability::Pending);
+  QTRY_COMPARE_WITH_TIMEOUT(probes.count(), 1, 5000);
+  QCOMPARE(probes.takeFirst().at(1).toString(), fast);
+
+  QCOMPARE(m_cache->pendingDownloads(), 0);
+  QTest::qWait(400);
+  QVERIFY(!QFile::exists(cacheFilePath(slow)));
+  QVERIFY(!QFile::exists(cacheFilePath(
+      QStringLiteral("characters/y/sounds/objection.wav"))));
+  QCOMPARE(probes.count(), 0);
 }
 
 QTEST_GUILESS_MAIN(TestWebCache)
