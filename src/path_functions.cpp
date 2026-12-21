@@ -632,6 +632,12 @@ QString AOApplication::get_sfx(QString p_sfx, QString p_misc, QString p_characte
 
 AssetProbeTicket AOApplication::download_sfx(QString p_sfx, QString p_misc, QString p_character)
 {
+  // "1", "0" and "-" all mean the emote has no sound.
+  if (p_sfx.isEmpty() || p_sfx == QLatin1String("1")
+      || p_sfx == QLatin1String("0") || p_sfx == QLatin1String("-"))
+  {
+    return {};
+  }
   return download_audio_asset(get_sfx_paths(p_sfx, p_misc, p_character),
                               AssetClass::Sfx);
 }

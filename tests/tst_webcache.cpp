@@ -22,6 +22,7 @@ private slots:
   void percentEncodesSpacesInRemoteUrl();
   void missingRemoteFileFailsAndCoolsDown();
   void missingFileStaysMissingAfterRetryCooldown();
+  void themePathsAreNeverRequested();
   void releaseStopsWaitingTransfer();
   void sharedTicketSurvivesFirstRelease();
   void independentRequestsCompleteTogether();
@@ -188,6 +189,26 @@ void TestWebCache::missingFileStaysMissingAfterRetryCooldown()
       QStringLiteral("characters/ghost/portrait.webp"));
   QCOMPARE(again.state, AssetAvailability::Missing);
   QCOMPARE(m_server->requestedPaths().size(), 1);
+}
+
+void TestWebCache::themePathsAreNeverRequested()
+{
+  // Themes ship with the client: no theme path may reach the asset server.
+  const AssetTicket exact = m_cache->requestExact(
+      QStringLiteral("themes/default/courtroom_fonts.ini"));
+  QCOMPARE(exact.state, AssetAvailability::Missing);
+
+  const AssetTicket asset = m_cache->requestAsset(
+      AssetClass::Emote, QStringLiteral("themes/default/server/sticker/x"));
+  QCOMPARE(asset.state, AssetAvailability::Missing);
+
+  const AssetProbeTicket probe = m_cache->requestFirstAvailable(
+      AssetClass::Sfx, {QStringLiteral("themes/default/sounds/0"),
+                        QStringLiteral("themes/default/server/0")});
+  QCOMPARE(probe.state, AssetAvailability::Missing);
+
+  QTest::qWait(50);
+  QCOMPARE(m_server->requestedPaths().size(), 0);
 }
 
 void TestWebCache::releaseStopsWaitingTransfer()

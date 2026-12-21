@@ -524,7 +524,9 @@ void Options::setLogToDemoFileEnabled(bool value)
 
 QString Options::subTheme() const
 {
-  if (settingsSubTheme() == "server" && !m_server_subtheme.isEmpty()) {
+  if (settingsSubTheme() == QLatin1String("server")) {
+    // "server" is the setting that follows the server-provided subtheme; it
+    // is not a subtheme folder of its own, so without one there is none.
     return m_server_subtheme;
   }
   return settingsSubTheme();
@@ -1027,14 +1029,9 @@ QString Options::getUIAsset(QString f_asset_name)
   QStringList l_paths{":/base/themes/" + Options::getInstance().theme() + "/" +
                       f_asset_name};
 
-  if (subTheme() == "server") {
-    if (serverSubTheme().isEmpty()) {
-      l_paths.prepend(":/base/themes/" + theme() + "/" + serverSubTheme() +
-                      "/" + f_asset_name);
-    }
-  }
-  else {
-    l_paths.prepend(":/base/themes/" + theme() + "/" + subTheme() + "/" +
+  const QString sub_theme = subTheme();
+  if (!sub_theme.isEmpty()) {
+    l_paths.prepend(":/base/themes/" + theme() + "/" + sub_theme + "/" +
                     f_asset_name);
   }
 

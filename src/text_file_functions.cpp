@@ -691,7 +691,10 @@ QString AOApplication::get_sfx_name(QString p_char, int p_emote)
   QString f_result =
       read_char_ini(p_char, QString::number(p_emote + 1), "SoundN");
 
-  if (f_result == "")
+  // "1" is the message field's "no sound" marker. char.inis also use "0" and
+  // "-" for an emote without a sound.
+  if (f_result.isEmpty() || f_result == QLatin1String("0")
+      || f_result == QLatin1String("-"))
     return "1";
   return f_result;
 }

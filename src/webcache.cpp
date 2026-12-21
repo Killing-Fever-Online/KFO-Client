@@ -34,6 +34,13 @@ QString withTrailingSlash(QString path)
   }
   return path;
 }
+
+// Theme files ship with the client (themes/<name>/ folders and mounted .rcc
+// archives) and are never fetched from the asset server.
+bool isThemeAssetPath(const QString &normalizedRelativePath)
+{
+  return normalizedRelativePath.startsWith(QLatin1String("themes/"));
+}
 } // namespace
 
 WebCache::WebCache(const QString &cacheRoot, QObject *parent)
@@ -466,7 +473,7 @@ AssetTicket WebCache::requestAsset(AssetClass assetClass,
   expireFailures();
 
   const QString basePath = AssetPath::normalizeRelative(relativePath);
-  if (basePath.isEmpty()) {
+  if (basePath.isEmpty() || isThemeAssetPath(basePath)) {
     return {};
   }
 
@@ -502,7 +509,8 @@ AssetTicket WebCache::requestExact(const QString &relativePath,
   expireFailures();
 
   const QString lowerPath = AssetPath::normalizeRelative(relativePath);
-  if (lowerPath.isEmpty() || isCoolingDown(lowerPath)) {
+  if (lowerPath.isEmpty() || isThemeAssetPath(lowerPath)
+      || isCoolingDown(lowerPath)) {
     return {};
   }
 
@@ -534,7 +542,7 @@ AssetProbeTicket WebCache::requestFirstAvailable(AssetClass assetClass,
   QSet<QString> seen;
   for (const QString &basePath : basePaths) {
     const QString normalizedBase = AssetPath::normalizeRelative(basePath);
-    if (normalizedBase.isEmpty()) {
+    if (normalizedBase.isEmpty() || isThemeAssetPath(normalizedBase)) {
       continue;
     }
     const QStringList expanded =

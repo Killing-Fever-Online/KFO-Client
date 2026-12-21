@@ -2758,7 +2758,8 @@ bool Courtroom::prefetch_pending_chatmessage_assets()
   // download the message's sound effect
   // This mirrors play_sfx(), which doesn't pass a character or misc name.
   const QString message_sfx = pending_chatmessage[SFX_NAME];
-  if (!message_sfx.isEmpty() && message_sfx != "1")
+  if (!message_sfx.isEmpty() && message_sfx != "1" && message_sfx != "0"
+      && message_sfx != "-")
   {
     dl_count += ao_app->download_sfx(message_sfx).isPending();
   }
@@ -2771,6 +2772,26 @@ bool Courtroom::prefetch_pending_chatmessage_assets()
   {
     dl_count += ao_app->download_sfx(objection_sfx, ao_app->get_chat(pending_chatmessage[CHAR_NAME]), pending_chatmessage[CHAR_NAME]).isPending();
     dl_count += ui_vp_objection->download_image(objection_filename, pending_chatmessage[CHAR_NAME], ao_app->get_chat(pending_chatmessage[CHAR_NAME]), false);
+  }
+
+  // download the zoom speedlines so the emote does not show without them
+  {
+    const int emote_mod = pending_chatmessage[EMOTE_MOD].toInt();
+    // 4 is the legacy zoompre marker that handle_emote_mod normalizes.
+    const bool zoom_emote = emote_mod == ZOOM || emote_mod == PREANIM_ZOOM
+        || emote_mod == 4;
+    if (!pending_chatmessage[EMOTE].isEmpty() && zoom_emote)
+    {
+      const QString speedline_side = pending_chatmessage[SIDE];
+      const QString speedlines =
+          (speedline_side == "pro" || speedline_side == "hlp"
+           || speedline_side == "wit")
+              ? QStringLiteral("prosecution_speedlines")
+              : QStringLiteral("defense_speedlines");
+      dl_count += ui_vp_speedlines->download_image(
+          speedlines, pending_chatmessage[CHAR_NAME],
+          ao_app->get_chat(pending_chatmessage[CHAR_NAME]), false);
+    }
   }
 
   // download the character's blips
@@ -4913,7 +4934,8 @@ void Courtroom::play_sfx()
   {
     this->do_screenshake();
   }
-  if (sfx_name == "1")
+  if (sfx_name.isEmpty() || sfx_name == "1" || sfx_name == "0"
+      || sfx_name == "-")
     return;
 
   sfx_player->play(sfx_name);
