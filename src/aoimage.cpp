@@ -42,12 +42,22 @@ bool AOImage::set_image(QString p_image, QString p_misc)
                                                ao_app->default_theme, p_misc, "", "", false);
 
   if (!file_exists(p_image_resolved)) {
-    if (download_image(p_image, p_misc))
+    const AssetTicket ticket = download_image(p_image, p_misc);
+    if (ticket.state == AssetAvailability::Pending)
     {
+      m_pending_path = ticket.relativePath;
       return false;
     }
-    qWarning() << "could not find image" << p_image;
-    return false;
+    if (ticket.state == AssetAvailability::Cached)
+    {
+      p_image_resolved = ao_app->get_image(p_image, Options::getInstance().theme(), Options::getInstance().subTheme(),
+                                           ao_app->default_theme, p_misc, "", "", false);
+    }
+    if (!file_exists(p_image_resolved))
+    {
+      qWarning() << "could not find image" << p_image;
+      return false;
+    }
   }
 
   path = p_image_resolved;
@@ -71,11 +81,11 @@ bool AOImage::set_image(QString p_image, QString p_misc)
   return true;
 }
 
-bool AOImage::download_image(const QString &p_image, const QString &p_misc)
+AssetTicket AOImage::download_image(const QString &p_image, const QString &p_misc)
 {
   if (!ao_app->webcache()->remoteAssetsActive())
   {
-    return false;
+    return {};
   }
 
   const QVector<VPath> pathlist = ao_app->get_asset_paths(p_image,
@@ -83,15 +93,14 @@ bool AOImage::download_image(const QString &p_image, const QString &p_misc)
       ao_app->default_theme, p_misc);
   for (const VPath &path : pathlist)
   {
-    const QString pending_path =
+    const AssetTicket ticket =
         ao_app->webcache()->requestAsset(AssetClass::Emote, path.toQString());
-    if (!pending_path.isEmpty())
+    if (ticket.isAvailable())
     {
-      m_pending_path = pending_path;
-      return true;
+      return ticket;
     }
   }
-  return false;
+  return {};
 }
 
 void AOImage::retry_download(const QString &relativePath)

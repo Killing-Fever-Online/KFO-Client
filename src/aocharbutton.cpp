@@ -69,10 +69,15 @@ AOCharButton::AOCharButton(QWidget *parent, AOApplication *p_ao_app, int x_pos,
   connect(ao_app->webcache(), &WebCache::fileDownloaded, this, &AOCharButton::set_webpath);
   connect(ao_app->webcache(), &WebCache::downloadFailed, this,
           [this](const QString &relativePath) {
-            if (relativePath == download_path) {
-              download_path.clear();
-              set_image(character);
+            if (m_download.subscription == 0
+                || relativePath != m_download.relativePath) {
+              return;
             }
+            m_download = {};
+            m_display.showText();
+            apply_icon(QPixmap());
+            // Try the next advertised candidate, if any.
+            resolve_icon();
           });
 }
 
@@ -100,57 +105,83 @@ void AOCharButton::set_passworded() { ui_passworded->show(); }
 
 void AOCharButton::set_image(QString p_character)
 {
+  if (m_download.subscription != 0) {
+    ao_app->webcache()->release(m_download);
+    m_download = {};
+  }
+
   character = p_character;
-  const VPath char_path = ao_app->get_character_path(p_character, "char_icon");
+  // Switch to text immediately so an icon from an earlier page never stays
+  // visible while this character's icon resolves.
+  m_display.beginCharacter(p_character);
+  m_icon_watcher = nullptr;
+  m_loading_path.clear();
+  m_loading_size = QSize();
+  apply_icon(QPixmap());
+  resolve_icon();
+}
+
+void AOCharButton::resolve_icon()
+{
+  const VPath char_path = ao_app->get_character_path(character, "char_icon");
   const QStringList local_extensions = {".png", ".webp"};
   const QString image_path = ao_app->get_real_path(char_path, local_extensions);
-  if (image_path.isEmpty()) {
-    const QString lowerPath =
-        ao_app->webcache()->requestAsset(AssetClass::CharIcon, char_path.toQString());
-    if (!lowerPath.isEmpty()) {
-      ++m_icon_generation;
-      m_icon_watcher = nullptr;
-      m_loading_path.clear();
-      m_loading_size = QSize();
-      download_path = lowerPath;
+  if (!image_path.isEmpty()) {
+    start_icon_load(image_path);
+    return;
+  }
+
+  const AssetTicket ticket = ao_app->webcache()->requestAsset(
+      AssetClass::CharIcon, char_path.toQString(), FetchPriority::High);
+  if (ticket.state == AssetAvailability::Pending) {
+    m_download = ticket;
+    return;
+  }
+  if (ticket.state == AssetAvailability::Cached) {
+    const QString cachedPath =
+        ao_app->get_real_path(char_path, local_extensions);
+    if (!cachedPath.isEmpty()) {
+      start_icon_load(cachedPath);
       return;
     }
   }
-  set_image_path(image_path);
+  m_download = {};
+  m_display.showText();
+  apply_icon(QPixmap());
 }
 
 void AOCharButton::set_webpath(const QString &relativePath)
 {
-  if (relativePath != download_path)
-  {
+  if (m_download.subscription == 0 || relativePath != m_download.relativePath) {
     return;
   }
+  m_download = {};
   const QString image_path = ao_app->get_real_path(VPath(relativePath));
-  qDebug() << "WebCache: character path set to" << image_path;
-  set_image_path(image_path);
+  start_icon_load(image_path);
 }
 
-void AOCharButton::set_image_path(const QString &image_path)
+void AOCharButton::start_icon_load(const QString &image_path)
 {
-  download_path.clear();
   const QSize targetSize = ui_icon->size();
+  if (image_path.isEmpty()) {
+    m_display.showText();
+    apply_icon(QPixmap());
+    return;
+  }
   if (m_icon_watcher && m_loading_path == image_path
       && m_loading_size == targetSize) {
     return;
   }
 
-  ++m_icon_generation;
+  const quint64 generation = m_display.generation();
   m_icon_watcher = nullptr;
   m_loading_path.clear();
   m_loading_size = QSize();
-  if (image_path.isEmpty()) {
-    apply_icon(QPixmap());
-    return;
-  }
 
   const QString cacheKey = char_icon_cache_key(image_path, targetSize);
   QPixmap cached;
   if (QPixmapCache::find(cacheKey, &cached)) {
+    m_display.showImage(image_path);
     apply_icon(cached);
     return;
   }
@@ -166,18 +197,18 @@ void AOCharButton::set_image_path(const QString &image_path)
   m_loading_size = targetSize;
   auto *watcher = new QFutureWatcher<SpriteAnimation>(this);
   m_icon_watcher = watcher;
-  const quint64 generation = m_icon_generation;
   connect(watcher, &QFutureWatcher<SpriteAnimation>::finished, this,
-          [this, watcher, generation, cacheKey] {
-            finish_icon_load(watcher, generation, cacheKey);
+          [this, watcher, generation, cacheKey, image_path] {
+            finish_icon_load(watcher, generation, cacheKey, image_path);
           });
   watcher->setFuture(QtConcurrent::run(&loadSpriteAnimation, request));
 }
 
 void AOCharButton::finish_icon_load(QFutureWatcher<SpriteAnimation> *watcher,
-                                    quint64 generation, const QString &cacheKey)
+                                    quint64 generation, const QString &cacheKey,
+                                    const QString &image_path)
 {
-  if (generation != m_icon_generation || watcher != m_icon_watcher) {
+  if (generation != m_display.generation() || watcher != m_icon_watcher) {
     watcher->deleteLater();
     return;
   }
@@ -189,12 +220,14 @@ void AOCharButton::finish_icon_load(QFutureWatcher<SpriteAnimation> *watcher,
   watcher->deleteLater();
   if (!animation.isValid()) {
     qWarning() << "AOCharButton: Unable to load icon" << animation.errorString;
+    m_display.showText();
     apply_icon(QPixmap());
     return;
   }
 
   const QPixmap pixmap = QPixmap::fromImage(animation.frames.first());
   QPixmapCache::insert(cacheKey, pixmap);
+  m_display.showImage(image_path);
   apply_icon(pixmap);
 }
 
@@ -203,7 +236,7 @@ void AOCharButton::apply_icon(const QPixmap &pixmap)
   if (!pixmap.isNull()) {
     ui_icon->setPixmap(pixmap);
     ui_icon->show();
-    this->setText("");
+    this->setText(QString());
   }
   else {
     ui_icon->hide();

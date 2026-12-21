@@ -21,6 +21,12 @@ find_package(LibArchive REQUIRED)
 qt_add_executable(Attorney_Online
   src/main.cpp
   src/assetformats.h
+  src/assetlookupcache.h
+  src/assetpath.h
+  src/charicondisplay.h
+  src/downloadscheduler.h
+  src/inifilecache.h
+  src/pendingcharselection.h
   src/aoapplication.h
   src/archive_drop_handler.h
   src/archive_extractor.h
@@ -80,6 +86,12 @@ qt_add_executable(Attorney_Online
   src/webcacheretry.h
   src/spriteanimation.h
   src/assetformats.cpp
+  src/assetlookupcache.cpp
+  src/assetpath.cpp
+  src/charicondisplay.cpp
+  src/downloadscheduler.cpp
+  src/inifilecache.cpp
+  src/pendingcharselection.cpp
   src/aoapplication.cpp
   src/archive_drop_handler.cpp
   src/archive_extractor.cpp

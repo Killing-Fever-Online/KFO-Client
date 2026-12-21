@@ -818,6 +818,7 @@ void AOApplication::server_packet_received(AOPacket *p_packet)
         asset_url = new_asset_url;
         invalidate_lookup_cache();
       }
+      webcache()->setRemoteBase(asset_url);
       if (webcache()->fetchExtensions())
       {
         // Hold subsequent packets until the manifest is resolved, so no

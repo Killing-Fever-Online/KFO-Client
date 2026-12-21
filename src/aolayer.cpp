@@ -162,8 +162,9 @@ bool BackgroundLayer::ensure_positions_ini(const QString &p_position, bool p_des
     return false;
   }
 
-  const QString lowerPath = ao_app->webcache()->requestExact(ini_path.toQString());
-  if (lowerPath.isEmpty())
+  const AssetTicket ticket = ao_app->webcache()->requestExact(
+      ini_path.toQString(), FetchPriority::High);
+  if (ticket.state != AssetAvailability::Pending)
   {
     return false;
   }
@@ -171,7 +172,7 @@ bool BackgroundLayer::ensure_positions_ini(const QString &p_position, bool p_des
   m_pending_position = p_position;
   m_pending_desk = p_desk;
   m_pending_metadata_path.clear();
-  m_pending_path = lowerPath;
+  m_pending_path = ticket.relativePath;
   return true;
 }
 
@@ -211,16 +212,21 @@ bool BackgroundLayer::download_image(QString p_position, bool p_desk)
       return false;
     }
 
-    const QString lowerPath = QFileInfo(relative_path).suffix().isEmpty()
-        ? ao_app->webcache()->requestAsset(AssetClass::Background, relative_path)
-        : ao_app->webcache()->requestExact(relative_path);
-    if (!lowerPath.isEmpty())
+    const AssetTicket ticket = QFileInfo(relative_path).suffix().isEmpty()
+        ? ao_app->webcache()->requestAsset(AssetClass::Background, relative_path,
+                                           FetchPriority::High)
+        : ao_app->webcache()->requestExact(relative_path, FetchPriority::High);
+    if (ticket.state == AssetAvailability::Pending)
     {
       m_pending_position = p_position;
       m_pending_desk = p_desk;
       m_pending_metadata_path.clear();
-      m_pending_path = lowerPath;
+      m_pending_path = ticket.relativePath;
       return true;
+    }
+    if (ticket.state == AssetAvailability::Cached)
+    {
+      return false;
     }
   }
   return false;
@@ -341,35 +347,51 @@ bool CharLayer::download_image(QString p_filename, QString p_charname, bool p_is
   if (m_request_filename != p_filename || m_request_char != p_charname
       || m_request_preanim != p_is_preanim)
   {
+    if (m_pending_asset.subscription != 0) {
+      ao_app->webcache()->release(m_pending_asset);
+      m_pending_asset = {};
+    }
     m_pending_paths.clear();
   }
   m_request_filename = p_filename;
   m_request_char = p_charname;
   m_request_preanim = p_is_preanim;
   m_reload_on_finish = p_reload_on_finish;
-  QVector<VPath> pathlist = ao_app->get_emote_paths(p_filename, p_charname, p_is_preanim);
 
-  int dl_count = 0;
-  if (ao_app->webcache()->remoteAssetsActive())
-  {
-    for (int i = 0; i < 4 && i < pathlist.size(); ++i)
-    {
-      const VPath &path = pathlist[i];
-      if (path.toQString().isEmpty() || !ao_app->get_image_suffix(path).isEmpty())
-      {
-        continue;
-      }
+  if (!ao_app->webcache()->remoteAssetsActive()) {
+    return false;
+  }
 
-      const QString lowerPath =
-          ao_app->webcache()->requestAsset(AssetClass::Emote, path.toQString());
-      if (!lowerPath.isEmpty())
-      {
-        m_pending_paths.insert(lowerPath);
-        ++dl_count;
+  const QVector<VPath> pathlist =
+      ao_app->get_emote_paths(p_filename, p_charname, p_is_preanim);
+  for (int i = 0; i < 4 && i < pathlist.size(); ++i) {
+    const VPath &path = pathlist[i];
+    if (path.toQString().isEmpty() || !ao_app->get_image_suffix(path).isEmpty()) {
+      continue;
+    }
+
+    const AssetTicket ticket = ao_app->webcache()->requestAsset(
+        AssetClass::Emote, path.toQString(), FetchPriority::High);
+    if (ticket.state == AssetAvailability::Pending) {
+      if (m_pending_asset.subscription != 0) {
+        if (m_pending_asset.relativePath == ticket.relativePath) {
+          ao_app->webcache()->release(ticket);
+        }
+        else {
+          ao_app->webcache()->release(m_pending_asset);
+          m_pending_asset = ticket;
+        }
       }
+      else {
+        m_pending_asset = ticket;
+      }
+      return true;
+    }
+    if (ticket.state == AssetAvailability::Cached) {
+      return false;
     }
   }
-  return dl_count > 0;
+  return false;
 }
 
 void CharLayer::load_image(QString p_filename, QString p_charname,
@@ -437,41 +459,45 @@ void CharLayer::load_image(QString p_filename, QString p_charname,
 
 void CharLayer::on_webcache_file_downloaded(const QString &relativePath)
 {
-  if (!m_pending_paths.remove(relativePath))
-  {
-    return;
-  }
-  if (relativePath.endsWith(".ini"))
-  {
-    last_path.clear();
-  }
-  else
-  {
-    const QString metadata_path =
-        ao_app->webcache()->requestExact(relativePath + ".ini");
-    if (!metadata_path.isEmpty())
-    {
-      m_pending_paths.insert(metadata_path);
+  bool is_metadata = false;
+  if (m_pending_asset.subscription != 0
+      && relativePath == m_pending_asset.relativePath) {
+    m_pending_asset = {};
+    const AssetTicket metadata = ao_app->webcache()->requestExact(
+        relativePath + ".ini", FetchPriority::Low);
+    if (metadata.state == AssetAvailability::Pending) {
+      m_pending_paths.insert(metadata.relativePath);
     }
   }
-  if (m_reload_on_finish)
-  {
+  else if (m_pending_paths.remove(relativePath)) {
+    is_metadata = relativePath.endsWith(".ini");
+  }
+  else {
+    return;
+  }
+  if (is_metadata) {
+    last_path.clear();
+  }
+  if (m_reload_on_finish) {
     load_image(m_request_filename, m_request_char, duration, m_request_preanim);
   }
 }
 
 void CharLayer::on_webcache_download_failed(const QString &relativePath)
 {
-  if (!m_pending_paths.remove(relativePath))
-  {
+  bool was_asset = false;
+  if (m_pending_asset.subscription != 0
+      && relativePath == m_pending_asset.relativePath) {
+    m_pending_asset = {};
+    was_asset = true;
+  }
+  else if (!m_pending_paths.remove(relativePath)) {
     return;
   }
-  if (relativePath.endsWith(".ini"))
-  {
+  if (!was_asset && relativePath.endsWith(".ini")) {
     return;
   }
-  if (m_reload_on_finish)
-  {
+  if (m_reload_on_finish) {
     load_image(m_request_filename, m_request_char, duration, m_request_preanim);
   }
 }
@@ -504,13 +530,17 @@ bool SplashLayer::download_image(QString p_filename, QString p_charname,
       return false;
     }
 
-    const QString lowerPath =
-        ao_app->webcache()->requestAsset(AssetClass::Emote, path.toQString());
-    if (!lowerPath.isEmpty())
+    const AssetTicket ticket = ao_app->webcache()->requestAsset(
+        AssetClass::Emote, path.toQString(), FetchPriority::High);
+    if (ticket.state == AssetAvailability::Pending)
     {
       m_pending_metadata_path.clear();
-      m_pending_path = lowerPath;
+      m_pending_path = ticket.relativePath;
       return true;
+    }
+    if (ticket.state == AssetAvailability::Cached)
+    {
+      return false;
     }
   }
 
@@ -606,12 +636,18 @@ void InterfaceLayer::load_image(QString p_filename, QString p_miscname)
         ao_app->default_theme, p_miscname);
     for (const VPath &path : pathlist)
     {
-      const QString pending_path =
+      const AssetTicket ticket =
           ao_app->webcache()->requestAsset(AssetClass::Emote, path.toQString());
-      if (!pending_path.isEmpty())
+      if (ticket.state == AssetAvailability::Pending)
       {
-        m_pending_path = pending_path;
+        m_pending_path = ticket.relativePath;
         return;
+      }
+      if (ticket.state == AssetAvailability::Cached)
+      {
+        final_image = ao_app->get_image(p_filename, Options::getInstance().theme(),
+            Options::getInstance().subTheme(), ao_app->default_theme, p_miscname);
+        break;
       }
     }
   }
@@ -666,13 +702,20 @@ void StickerLayer::load_image(QString p_charname)
         break;
       }
 
-      const QString lowerPath =
-          ao_app->webcache()->requestAsset(AssetClass::Emote, path.toQString());
-      if (!lowerPath.isEmpty())
+      const AssetTicket ticket = ao_app->webcache()->requestAsset(
+          AssetClass::Emote, path.toQString(), FetchPriority::High);
+      if (ticket.state == AssetAvailability::Pending)
       {
         m_pending_metadata_path.clear();
-        m_pending_path = lowerPath;
+        m_pending_path = ticket.relativePath;
         return;
+      }
+      if (ticket.state == AssetAvailability::Cached)
+      {
+        final_image = ao_app->get_image("sticker/" + p_charname,
+            Options::getInstance().theme(), Options::getInstance().subTheme(),
+            ao_app->default_theme, p_miscname);
+        break;
       }
     }
   }
@@ -732,8 +775,10 @@ void AOLayer::request_animation_metadata(const QString &relativePath)
   m_pending_metadata_path.clear();
   if (!relativePath.endsWith(".ini"))
   {
+    const AssetTicket ticket = ao_app->webcache()->requestExact(
+        relativePath + ".ini", FetchPriority::Low);
     m_pending_metadata_path =
-        ao_app->webcache()->requestExact(relativePath + ".ini");
+        ticket.state == AssetAvailability::Pending ? ticket.relativePath : QString();
   }
 }
 
@@ -757,23 +802,24 @@ void AOLayer::start_playback(QString p_image)
   }
 
   if (p_image.startsWith("http") && Options::getInstance().assetStreaming()) {
-    const QString cachedPath = ao_app->webcache()->cachedUrlPath(p_image);
-    if (!cachedPath.isEmpty()) {
-      p_image = cachedPath;
-    }
-    else {
-      const QString pendingUrl = ao_app->webcache()->requestUrl(p_image);
-      if (pendingUrl.isEmpty()) {
+    QString cachedPath = ao_app->webcache()->cachedUrlPath(p_image);
+    if (cachedPath.isEmpty()) {
+      const AssetTicket ticket =
+          ao_app->webcache()->requestUrl(p_image, FetchPriority::High);
+      if (ticket.state == AssetAvailability::Cached) {
+        cachedPath = ao_app->webcache()->cachedUrlPath(p_image);
+      }
+      else if (ticket.state == AssetAvailability::Pending) {
+        m_pending_url = ticket.relativePath;
+        cachedPath =
+            ao_app->get_real_path(ao_app->get_misc_path("default", "loading"));
+      }
+      if (cachedPath.isEmpty()) {
         this->kill();
         return;
       }
-      m_pending_url = pendingUrl;
-      p_image = ao_app->get_real_path(ao_app->get_misc_path("default", "loading"));
-      if (p_image.isEmpty()) {
-        this->kill();
-        return;
-      }
     }
+    p_image = cachedPath;
   }
 
   this->show();

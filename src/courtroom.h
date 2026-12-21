@@ -25,6 +25,7 @@
 #include "file_functions.h"
 #include "hardware_functions.h"
 #include "lobby.h"
+#include "pendingcharselection.h"
 #include "scrolltext.h"
 #include "eventfilters.h"
 #include "aoemotepreview.h"
@@ -778,7 +779,7 @@ private:
     int effect_flags = 0;
   };
   QMap<QString, PendingSong> m_pending_songs;
-  QString m_pending_char_name;
+  PendingCharSelection m_pending_char;
   QString m_pending_fx_path;
   QString m_pending_fx_sound;
   QString m_pending_fx_char;
@@ -965,11 +966,6 @@ private:
   QVector<int> ui_char_button_list_filtered;
   QVector<QTreeWidgetItem *> ui_char_list_items;
 
-  // Resolves character icons in small idle slices so page navigation never
-  // has to hit the filesystem.
-  QTimer *char_icon_warmup_timer = nullptr;
-  int char_icon_warmup_index = 0;
-
   AOButton *ui_back_to_lobby;
 
   QLineEdit *ui_char_password;
@@ -990,11 +986,8 @@ private:
   void on_char_button_context_menu_requested(const QPoint &pos);
   void ensure_char_button_pool(int count);
   void put_button_in_place(int starting, int chars_on_this_page);
+  void prefetch_char_icons(int starting_index);
   void filter_character_list();
-  void start_char_icon_warmup();
-  void stop_char_icon_warmup();
-  void warm_char_icons_step();
-  void resolve_char_icon(int char_id);
 
   void initialize_emotes();
   void refresh_emotes();
@@ -1012,7 +1005,6 @@ private:
 
   void regenerate_ic_chatlog();
 
-  bool download_char_ini(QString char_name);
   void refresh_custom_objections();
 
   void set_charname(QString char_name);

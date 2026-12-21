@@ -1907,7 +1907,6 @@ void Courtroom::update_character(int p_cid, QString char_name, bool reset_emote)
     ui_ic_chat_name->setPlaceholderText("Spectator");
   }
   ui_char_select_background->hide();
-  stop_char_icon_warmup();
   // some servers may want spectators to still be able to chat (e.g. GM clients)
   // (if the server codebase doesn't filter spectator output that's just wack)
   // ui_ic_chat_message->setEnabled(m_cid != -1);
@@ -2678,7 +2677,17 @@ bool Courtroom::prefetch_pending_chatmessage_assets()
   dl_count += ui_vp_desk->download_image(side, true);
 
   // download their char ini
-  dl_count += download_char_ini(pending_chatmessage[CHAR_NAME]);
+  {
+    const QString char_name = pending_chatmessage[CHAR_NAME];
+    const VPath char_ini_vpath = ao_app->get_character_path(char_name, "char.ini");
+    if (ao_app->get_real_path(char_ini_vpath).isEmpty()) {
+      const AssetTicket ticket = ao_app->webcache()->requestExact(
+          char_ini_vpath.toQString(), FetchPriority::High);
+      if (ticket.state == AssetAvailability::Pending) {
+        ++dl_count;
+      }
+    }
+  }
 
   // download the message's sound effect
   // This mirrors play_sfx(), which doesn't pass a character or misc name.
@@ -4973,15 +4982,16 @@ void Courtroom::play_song(QString f_song, int n_char, QString showname_override,
   }
 
   QString music_name = f_song;
-  const QString playback_path = f_song.startsWith("http")
+  QString playback_path = f_song.startsWith("http")
       ? f_song
       : ao_app->get_sfx_suffix(ao_app->get_music_path(music_name));
 
   if (!is_stop && !f_song.startsWith("http") && playback_path.isEmpty())
   {
-    const QString lowerPath = ao_app->webcache()->requestAsset(
-        AssetClass::Music, ao_app->get_music_path(music_name).toQString());
-    if (!lowerPath.isEmpty())
+    const VPath music_path = ao_app->get_music_path(music_name);
+    const AssetTicket ticket = ao_app->webcache()->requestAsset(
+        AssetClass::Music, music_path.toQString(), FetchPriority::High);
+    if (ticket.state == AssetAvailability::Pending)
     {
       PendingSong pending;
       pending.song = f_song;
@@ -4990,7 +5000,7 @@ void Courtroom::play_song(QString f_song, int n_char, QString showname_override,
       pending.looping = looping;
       pending.channel = channel;
       pending.effect_flags = effect_flags;
-      m_pending_songs.insert(lowerPath, pending);
+      m_pending_songs.insert(ticket.relativePath, pending);
 
       if (channel == 0)
       {
@@ -4998,6 +5008,10 @@ void Courtroom::play_song(QString f_song, int n_char, QString showname_override,
         ui_music_name->setText(tr("[LOADING] %1").arg(f_song_clear));
       }
       return;
+    }
+    if (ticket.state == AssetAvailability::Cached)
+    {
+      playback_path = ao_app->get_sfx_suffix(music_path);
     }
   }
 
@@ -6480,7 +6494,8 @@ void Courtroom::refresh_custom_objections()
     if (!has_custom_image)
     {
       ao_app->webcache()->requestAsset(AssetClass::Emote,
-                                       custom_path.toQString());
+                                       custom_path.toQString(),
+                                       FetchPriority::High);
     }
     if (!has_custom_sound)
     {
@@ -7478,23 +7493,13 @@ void Courtroom::on_webcache_file_downloaded(const QString &relativePath)
 
   // Invalidate the asset lookup cache so future lookups find the cached file
   // ao_app->invalidate_lookup_cache();
-  QString char_name;
-  if (relativePath.startsWith("characters/"))
+  if (ui_char_select_background->isVisible())
   {
-    // Extract character name from path: "characters/name/char.ini" -> "name"
-    QString charPath = relativePath.mid(11); // Remove "characters/"
-    int slashPos = charPath.indexOf('/');
-    if (slashPos > 0)
+    const QString pending_character = m_pending_char.onDownloaded(relativePath);
+    if (!pending_character.isEmpty())
     {
-      char_name = charPath.left(slashPos);
+      set_charname(pending_character);
     }
-  }
-
-  if (ui_char_select_background->isVisible() && relativePath.endsWith("/char.ini")
-      && m_pending_char_name == char_name)
-  {
-    m_pending_char_name.clear();
-    set_charname(char_name);
   }
 
   // A remote positions.ini changes which positions are available.
@@ -7545,10 +7550,7 @@ void Courtroom::on_webcache_download_failed(const QString &relativePath)
               m_pending_fx_char, m_pending_fx_folder);
   }
 
-  if (relativePath.endsWith("/char.ini"))
-  {
-    m_pending_char_name.clear();
-  }
+  m_pending_char.onDownloadFailed(relativePath);
 
   auto song_it = m_pending_songs.find(relativePath);
   if (song_it != m_pending_songs.end())
@@ -7577,17 +7579,4 @@ void Courtroom::on_webcache_download_failed(const QString &relativePath)
   pending_chatmessage.clear();
 }
 
-bool Courtroom::download_char_ini(QString char_name)
-{
-  if (!ao_app->webcache()->remoteAssetsActive())
-  {
-    return false;
-  }
 
-  const VPath char_ini_vpath = ao_app->get_character_path(char_name, "char.ini");
-  if (!ao_app->get_real_path(char_ini_vpath).isEmpty())
-  {
-    return false;
-  }
-  return !ao_app->webcache()->requestExact(char_ini_vpath.toQString()).isEmpty();
-}

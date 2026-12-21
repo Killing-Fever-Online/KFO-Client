@@ -21,10 +21,12 @@ AOEmoteButton::AOEmoteButton(QWidget *p_parent, AOApplication *p_ao_app,
   connect(ao_app->webcache(), &WebCache::fileDownloaded, this, &AOEmoteButton::set_webpath);
   connect(ao_app->webcache(), &WebCache::downloadFailed, this,
           [this](const QString &relativePath) {
-            if (relativePath == download_path) {
-              download_path.clear();
-              set_char_image(m_char, m_emote, m_on);
+            if (m_download.subscription == 0
+                || relativePath != m_download.relativePath) {
+              return;
             }
+            m_download = {};
+            set_char_image(m_char, m_emote, m_on);
           });
 }
 
@@ -60,6 +62,11 @@ void AOEmoteButton::set_image(QString p_image, QString p_emote_comment)
 
 void AOEmoteButton::set_char_image(QString p_char, int p_emote, bool on)
 {
+  const bool target_changed = (p_char != m_char || p_emote != m_emote);
+  if (target_changed && m_download.subscription != 0) {
+    ao_app->webcache()->release(m_download);
+    m_download = {};
+  }
   m_char = p_char;
   m_emote = p_emote;
   m_on = on;
@@ -81,26 +88,41 @@ void AOEmoteButton::set_char_image(QString p_char, int p_emote, bool on)
     ui_selected->hide();
   }
   if (!file_exists(image)) {
-    const QString image_path = ao_app->get_character_path(
-        p_char, "emotions/button" + emotion_number + suffixes[0]).toQString();
-    const QString lowerPath =
-        ao_app->webcache()->requestAsset(AssetClass::Emotions, image_path);
-    if (!lowerPath.isEmpty()) {
-      download_path = lowerPath;
+    if (m_download.subscription != 0) {
       set_image(image, emote_comment);
       return;
     }
+    const QString image_path = ao_app->get_character_path(
+        p_char, "emotions/button" + emotion_number + suffixes[0]).toQString();
+    const AssetTicket ticket = ao_app->webcache()->requestAsset(
+        AssetClass::Emotions, image_path, FetchPriority::High);
+    if (ticket.state == AssetAvailability::Pending) {
+      m_download = ticket;
+      set_image(image, emote_comment);
+      return;
+    }
+    if (ticket.state == AssetAvailability::Cached) {
+      const QString resolved = ao_app->get_real_path(VPath(ticket.relativePath));
+      if (!resolved.isEmpty()) {
+        set_image(resolved, emote_comment);
+        return;
+      }
+    }
+  }
+  else if (m_download.subscription != 0) {
+    ao_app->webcache()->release(m_download);
+    m_download = {};
   }
   set_image(image, emote_comment);
 }
 
 void AOEmoteButton::set_webpath(const QString &relativePath)
 {
-  if (relativePath != download_path)
+  if (m_download.subscription == 0 || relativePath != m_download.relativePath)
   {
     return;
   }
-  download_path.clear();
+  m_download = {};
   const QString real_path = ao_app->get_real_path(VPath(relativePath));
   this->set_image(real_path, emote_comment);
 }

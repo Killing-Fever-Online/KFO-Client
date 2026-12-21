@@ -143,3 +143,30 @@ target_include_directories(tst_downloadscheduler PRIVATE ../src)
 target_link_libraries(tst_downloadscheduler PRIVATE Qt6::Core Qt6::Network Qt6::Test)
 
 add_test(NAME tst_downloadscheduler COMMAND tst_downloadscheduler)
+
+qt_add_executable(tst_webcache
+  tst_webcache.cpp
+  testhttpserver.h
+  ../src/webcache.cpp
+  ../src/webcache.h
+  ../src/webcacheworker.cpp
+  ../src/webcacheworker.h
+  ../src/webcacheretry.cpp
+  ../src/webcacheretry.h
+  ../src/assetformats.cpp
+  ../src/assetformats.h
+  ../src/assetpath.cpp
+  ../src/assetpath.h
+  ../src/downloadscheduler.cpp
+  ../src/downloadscheduler.h
+  ../src/options.cpp
+  ../src/options.h
+  ../src/file_functions.cpp
+  ../src/file_functions.h
+  ../src/directorylisting.h
+)
+
+target_include_directories(tst_webcache PRIVATE ../src)
+target_link_libraries(tst_webcache PRIVATE Qt6::Core Qt6::Gui Qt6::Network Qt6::Test)
+
+add_test(NAME tst_webcache COMMAND tst_webcache)

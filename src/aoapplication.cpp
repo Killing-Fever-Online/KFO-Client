@@ -26,6 +26,17 @@
 
 static QtMessageHandler original_message_handler;
 static AOApplication *message_handler_context;
+
+namespace {
+QString webcacheRootDir()
+{
+#ifdef Q_OS_LINUX
+  return get_app_dir_path() + "/webcache/";
+#else
+  return QCoreApplication::applicationDirPath() + "/webcache/";
+#endif
+}
+} // namespace
 void message_handler(QtMsgType type, const QMessageLogContext &context,
                      const QString &msg)
 {
@@ -53,19 +64,23 @@ AOApplication::AOApplication(int &argc, char **argv) : QApplication(argc, argv)
     }
   });
   discord = new AttorneyOnline::Discord();
-  m_webcache = new WebCache(this);
+  m_webcache = new WebCache(webcacheRootDir(), this);
   connect(m_webcache, &WebCache::extensionsLoaded, this,
           &AOApplication::processPausedServerPackets);
   connect(m_webcache, &WebCache::extensionsFailed, this,
           &AOApplication::processPausedServerPackets);
+  connect(m_webcache, &WebCache::cacheCleared, this,
+          &AOApplication::invalidate_lookup_cache);
   connect(m_webcache, &WebCache::fileDownloaded, this,
           [this](const QString &relativePath) {
             if (relativePath.contains("://"))
               return;
-            if (relativePath.endsWith(".ini"))
-              invalidate_lookup_cache();
-            else
-              invalidate_cached_path(VPath(relativePath));
+            m_lookup_cache.invalidatePath(relativePath);
+            const QString cachedPath = m_webcache->getCachedPath(relativePath);
+            if (!cachedPath.isEmpty())
+              m_ini_cache.invalidate(cachedPath);
+            dir_listing_cache.clear();
+            dir_listing_exist_cache.clear();
           });
 
   m_mounts = new MountManager(this);
@@ -83,9 +98,6 @@ AOApplication::AOApplication(int &argc, char **argv) : QApplication(argc, argv)
       QMetaObject::invokeMethod(w_lobby, "onReloadThemeRequested");
   });
   m_archive_drop_handler = new ArchiveDropHandler(m_package_installer, this);
-
-  asset_lookup_cache.reserve(2048);
-  asset_missing_cache.reserve(512);
 
   message_handler_context = this;
   original_message_handler = qInstallMessageHandler(message_handler);

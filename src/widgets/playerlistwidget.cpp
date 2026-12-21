@@ -492,11 +492,11 @@ void PlayerListWidget::updatePlayerIcon(int playerId)
     icon_path = ao_app->get_image_suffix(character_icon);
     if (icon_path.isEmpty())
     {
-      const QString pending_path = ao_app->webcache()->requestAsset(
+      const AssetTicket ticket = ao_app->webcache()->requestAsset(
           AssetClass::CharIcon, character_icon.toQString());
-      if (!pending_path.isEmpty())
+      if (ticket.state == AssetAvailability::Pending)
       {
-        m_pending_icon_paths.insert(playerId, pending_path);
+        m_pending_icon_paths.insert(playerId, ticket.relativePath);
         item->setIcon(0, QIcon());
         return;
       }

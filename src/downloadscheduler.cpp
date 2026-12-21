@@ -190,6 +190,7 @@ bool DownloadScheduler::beginRetryWait(quint64 attemptId)
     return false;
   }
   it->state = State::RetryWaiting;
+  ++it->request.attempt;
   return true;
 }
 

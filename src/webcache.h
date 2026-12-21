@@ -2,6 +2,7 @@
 #define WEBCACHE_H
 
 #include "assetformats.h"
+#include "downloadscheduler.h"
 #include "webcacheworker.h"
 
 #include <QDateTime>
@@ -10,33 +11,59 @@
 #include <QString>
 #include <QStringList>
 
-class AOApplication;
 class QThread;
-class WebCacheWorker;
+
+enum class AssetAvailability { Missing, Cached, Pending };
+
+struct AssetTicket
+{
+  AssetAvailability state = AssetAvailability::Missing;
+  QString relativePath;     // canonical cache-relative path when not Missing
+  quint64 subscription = 0; // non-zero while a download is pending
+
+  bool isPending() const { return state == AssetAvailability::Pending; }
+  bool isAvailable() const { return state != AssetAvailability::Missing; }
+};
 
 class WebCache : public QObject
 {
   Q_OBJECT
 
 public:
-  explicit WebCache(AOApplication *parent);
+  explicit WebCache(const QString &cacheRoot, QObject *parent = nullptr);
   ~WebCache() override;
+
+  // Sets the remote content root advertised by the server's ASS packet and
+  // derives the per-server cache subdirectory.
+  void setRemoteBase(const QString &assetUrl);
+  QString remoteBase() const { return m_remoteBase; }
+  bool remoteAssetsActive() const;
+
+  // Resolves the first advertised candidate for relativePath and either
+  // reports it cached or starts a prioritized download.
+  AssetTicket requestAsset(AssetClass assetClass, const QString &relativePath,
+                           FetchPriority priority = FetchPriority::Normal);
+  AssetTicket requestExact(const QString &relativePath,
+                           FetchPriority priority = FetchPriority::Normal);
+  // Drops one waiter for a pending ticket. When the last waiter leaves, queued
+  // work is removed and an in-flight transfer is aborted.
+  void release(const AssetTicket &ticket);
 
   QString getCachedPath(const QString &relativePath,
                         const QStringList &suffixes = {""}) const;
-  QString requestAsset(AssetClass assetClass, const QString &relativePath);
-  QString requestExact(const QString &relativePath);
   // maxFiles <= 0 disables the entry cap for large asset directories.
   // Returns true when the request is started or already pending.
   bool requestDirectory(const QString &relativePath, int maxFiles = 256);
-  QString requestUrl(const QString &remoteUrl);
+
+  AssetTicket requestUrl(const QString &remoteUrl,
+                         FetchPriority priority = FetchPriority::Normal);
   QString cachedUrlPath(const QString &remoteUrl) const;
 
-  bool remoteAssetsActive() const;
   void clearCache();
   qint64 getCacheSize() const;
   int pendingDownloads(const QString &excludedPrefix = {}) const;
   bool fetchExtensions();
+  QString cacheRoot() const { return m_cacheRoot; }
 
 signals:
   void fileDownloaded(const QString &relativePath);
@@ -49,29 +76,31 @@ signals:
   void directoryDownloadFailed(const QString &relativePath);
   void extensionsLoaded();
   void extensionsFailed();
+  void cacheCleared();
 
 private slots:
   void onWorkerFinished(const WebCacheResult &result);
 
 private:
+  AssetTicket submit(const WebCacheRequest &request, FetchPriority priority);
+  void pumpTransfers();
+  void dispatchTransfer(const WebCacheRequest &request);
+  void cancelTransferAttempt(const WebCacheRequest &request);
+  void cancelTransfersForOldGeneration();
+  void onAssetFinished(const WebCacheResult &result);
+  void onDirectoryFinished(const WebCacheResult &result);
+  void onExtensionsFinished(const WebCacheResult &result);
+  void dispatch(WebCacheWorker *worker, const WebCacheRequest &request);
   bool isExpired(const QString &localPath) const;
   bool isCoolingDown(const QString &relativePath) const;
   void expireFailures();
-  QString cacheDir() const;
-  QString cacheSubdir() const;
-  QString resolveCandidates(const QStringList &candidates) const;
-  void download(const QString &relativePath);
-  void startDownload(const QString &remoteUrl, const QString &localPath,
-                     const QString &relativePath, quint64 generation);
-  void sendDownload(WebCacheRequest request);
-  void dispatch(WebCacheWorker *worker, const WebCacheRequest &request);
-  void onDownloadFinished(const WebCacheResult &result);
-  void onDirectoryFinished(const WebCacheResult &result);
-  void onExtensionsFinished(const WebCacheResult &result);
-  QString normalizeRelativePath(const QString &relativePath) const;
+  QString localPathFor(const QString &relativePath) const;
+  QString remoteUrlFor(const QString &relativePath) const;
   QString urlCachePath(const QString &remoteUrl) const;
 
-  AOApplication *ao_app;
+  QString m_cacheRoot;
+  QString m_remoteBase;
+  QString m_cacheSubdir;
   QThread *m_network_thread;
   QThread *m_directory_thread;
   QThread *m_extensions_thread;
@@ -79,11 +108,11 @@ private:
   WebCacheWorker *m_directory_worker;
   WebCacheWorker *m_extensions_worker;
   AssetFormats m_formats;
+  DownloadScheduler m_scheduler;
   QString m_extensions_url;
   quint64 m_generation = 0;
-  quint64 m_next_attempt_id = 0;
   quint64 m_extensions_attempt_id = 0;
-  QHash<QString, WebCacheRequest> m_pending_downloads;
+  quint64 m_next_directory_attempt_id = 0;
   QHash<QString, QDateTime> m_failed_downloads;
   QHash<QString, quint64> m_pending_directories;
 };

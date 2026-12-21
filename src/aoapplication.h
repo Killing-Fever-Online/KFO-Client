@@ -3,6 +3,8 @@
 
 #include "widgets/aooptionsdialog.h"
 #include "assetformats.h"
+#include "assetlookupcache.h"
+#include "inifilecache.h"
 #include "aopacket.h"
 #include "datatypes.h"
 #include "demoserver.h"
@@ -149,10 +151,6 @@ public:
 
   bool courtroom_loaded = false;
 
-  // Cache of all recently opened ini files associated by path - setting
-  // first arg: path, second arg: key, value
-  QMap<QString, QMap<QString, QVariant>> ini_cache;
-
   //////////////////versioning///////////////
 
   QString get_generation() const { return GENERATION; }
@@ -210,12 +208,6 @@ public:
   QString get_case_sensitive_path(QString p_file);
   QString get_real_path(const VPath &vpath, const QStringList &suffixes={""});
   void invalidate_lookup_cache();
-  QString lowercasePath(const QString &path);
-  QString urlEncodePath(const QString &path);
-  /// Drops cached resolutions for a single VPath (all suffix variants) and the
-  /// directory listings used for case-sensitive resolution. Unlike
-  /// invalidate_lookup_cache(), this leaves parsed INI data alone.
-  void invalidate_cached_path(const VPath &vpath);
 
   ////// Functions for reading and writing files //////
   // Implementations file_functions.cpp
@@ -478,8 +470,8 @@ private:
   ArchiveDropHandler *m_archive_drop_handler = nullptr;
 
   QVector<server_type> server_list;
-  QHash<QString, QString> asset_lookup_cache;
-  QSet<QString> asset_missing_cache;
+  AssetLookupCache m_lookup_cache;
+  IniFileCache m_ini_cache;
   QHash<QString, QString> dir_listing_cache;
   QSet<QString> dir_listing_exist_cache;
 

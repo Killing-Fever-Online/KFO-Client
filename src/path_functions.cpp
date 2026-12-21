@@ -5,6 +5,7 @@
 #include "options.h"
 #include "webcache.h"
 
+#include <QDateTime>
 #include <QDir>
 #include <QFileInfo>
 #include <QRegularExpression>
@@ -24,25 +25,16 @@
 #define CASE_SENSITIVE_FILESYSTEM
 #endif
 
-static bool is_power_2(unsigned int n) {
-  unsigned int r = 0;
-  while (n) {
-    r += n & 1;
-    n >>= 1;
-  }
-  return r == 1;
-}
-
 namespace {
-// Separates the VPath from its requested suffix list (and each suffix from the
-// next) inside the lookup cache key. Chosen because it cannot appear in a
-// normal path.
-const QChar kPathCacheSeparator(0x1f);
-
-QString make_lookup_cache_key(const VPath &vpath, const QStringList &suffixes)
+qint64 remoteCacheValidUntil(const QString &cachedPath)
 {
-  return vpath.toQString() + kPathCacheSeparator +
-         suffixes.join(kPathCacheSeparator);
+  const int expiryHours = Options::getInstance().webcacheExpiryHours();
+  if (expiryHours <= 0) {
+    return 0;
+  }
+  const QFileInfo info(cachedPath);
+  return info.lastModified().toMSecsSinceEpoch()
+      + qint64(expiryHours) * 3600 * 1000;
 }
 } // namespace
 
@@ -362,14 +354,13 @@ QString AOApplication::get_evidence_image_path(const QString &p_file,
     return resolved;
   }
 
-  const QString pending = webcache()->requestExact(evidence_path.toQString());
+  const AssetTicket ticket = webcache()->requestExact(evidence_path.toQString());
   if (pendingPath != nullptr)
   {
-    *pendingPath = pending;
+    *pendingPath = ticket.isPending() ? ticket.relativePath : QString();
   }
 
-  // requestExact returns an empty path for an already-cached file as well as
-  // for a failed request. Re-resolve so cached images remain usable.
+  // Re-resolve so a file that became cached remains usable.
   return get_real_path(evidence_path);
 }
 
@@ -408,7 +399,8 @@ void AOApplication::requestExactPaths(const QVector<VPath> &pathlist)
   }
   for (const VPath &path : pathlist)
   {
-    if (!webcache()->requestExact(path.toQString()).isEmpty())
+    const AssetTicket ticket = webcache()->requestExact(path.toQString());
+    if (ticket.isAvailable())
     {
       return;
     }
@@ -453,30 +445,17 @@ QString AOApplication::get_sfx_path(QVector<VPath> pathlist)
 
 QString AOApplication::get_config_value(QString p_identifier, QString p_config, QString p_theme, QString p_subtheme, QString p_default_theme, QString p_misc)
 {
-  QString path;
   const auto paths = get_asset_paths(p_config, p_theme, p_subtheme, p_default_theme, p_misc);
   QVector<VPath> missing_paths;
   for (const VPath &p : paths) {
-    path = get_real_path(p);
+    const QString path = get_real_path(p);
     if (path.isEmpty()) {
       missing_paths.append(p);
       continue;
     }
 
-    QVariant value;
-    if (!ini_cache.contains(path)) {
-      QSettings settings = QSettings(path, QSettings::IniFormat);
-#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
-      settings.setIniCodec("UTF-8");
-#endif
-      QMap<QString, QVariant> map;
-      foreach (QString key, settings.allKeys()) {
-        map[key] = settings.value(key);
-      }
-      ini_cache[path] = map;
-    }
-    value = ini_cache[path][p_identifier];
-    if (value.type() == QVariant::StringList) {
+    const QVariant value = m_ini_cache.value(path, QString(), p_identifier);
+    if (value.typeId() == QMetaType::QStringList) {
       return value.toStringList().join(",");
     }
     else if (!value.isNull()) {
@@ -580,11 +559,15 @@ QString AOApplication::download_audio_asset(const QVector<VPath> &pathlist,
       return QString();
     }
 
-    const QString lowerPath =
+    const AssetTicket ticket =
         webcache()->requestAsset(assetClass, path.toQString());
-    if (!lowerPath.isEmpty())
+    if (ticket.state == AssetAvailability::Pending)
     {
-      return lowerPath;
+      return ticket.relativePath;
+    }
+    if (ticket.state == AssetAvailability::Cached)
+    {
+      return QString();
     }
   }
 
@@ -635,45 +618,37 @@ QString AOApplication::get_case_sensitive_path(QString p_file)
 
 QString AOApplication::get_real_path(const VPath &vpath,
                                      const QStringList &suffixes) {
-  const QString cache_key = make_lookup_cache_key(vpath, suffixes);
+  const QString pathKey = vpath.toQString();
+  const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
 
   // Positive and negative results are both cached: once an asset has been
   // looked up, resolving it again is pure memory work.
-  const auto cached = asset_lookup_cache.constFind(cache_key);
-  if (cached != asset_lookup_cache.constEnd())
-    return cached.value();
-
-  if (asset_missing_cache.contains(cache_key))
+  const AssetLookupCache::Lookup cached =
+      m_lookup_cache.lookup(pathKey, suffixes, nowMs);
+  if (cached.state == AssetLookupCache::Lookup::State::Found)
+    return cached.path;
+  if (cached.state == AssetLookupCache::Lookup::State::Missing)
     return QString();
 
   // Cache miss; try all known mount paths
   QStringList bases = m_mounts->resolvedMountPaths();
   bases.prepend(get_base_path());
-  // base
-  // content 1
-  // content 2
 
   // We search last to first
   std::reverse(bases.begin(), bases.end());
 
-  // content 2
-  // content 1
-  // base
   for (const QString &base : bases) {
     QDir baseDir(base);
     const QString basePath = baseDir.absolutePath();
     for (const QString &suffix : suffixes) {
-      QString path = baseDir.absoluteFilePath(vpath.toQString() + suffix);
+      QString path = baseDir.absoluteFilePath(pathKey + suffix);
       if (!path.startsWith(basePath)) {
         qWarning() << "invalid path" << path << "(path is outside vfs)";
         break;
       }
       path = get_case_sensitive_path(path);
       if (exists(path)) {
-        asset_lookup_cache.insert(cache_key, path);
-        unsigned int cache_size = asset_lookup_cache.size();
-        if (is_power_2(cache_size))
-          qDebug() << "lookup cache has reached" << cache_size << "entries";
+        m_lookup_cache.storeFound(pathKey, suffixes, path);
         return path;
       }
     }
@@ -681,95 +656,30 @@ QString AOApplication::get_real_path(const VPath &vpath,
 
   if (m_webcache->remoteAssetsActive())
   {
-    QString cached = m_webcache->getCachedPath(vpath.toQString(), suffixes);
-    if (!cached.isEmpty())
+    const QString cachedPath = m_webcache->getCachedPath(pathKey, suffixes);
+    if (!cachedPath.isEmpty())
     {
-      return cached;
+      m_lookup_cache.storeFound(pathKey, suffixes, cachedPath,
+                                remoteCacheValidUntil(cachedPath));
+      return cachedPath;
     }
   }
 
   // Not found in mount paths; check if the file is remote
-  QString remotePath = vpath.toQString();
-  if (remotePath.startsWith("http:") || remotePath.startsWith("https:")) {
-    asset_lookup_cache.insert(cache_key, remotePath);
-    return remotePath;
+  if (pathKey.startsWith("http:") || pathKey.startsWith("https:")) {
+    m_lookup_cache.storeFound(pathKey, suffixes, pathKey);
+    return pathKey;
   }
 
   // File or directory not found. Remember that, so that repeated page visits
   // do not rescan every mount for the same missing asset.
-  asset_missing_cache.insert(cache_key);
+  m_lookup_cache.storeMissing(pathKey, suffixes);
   return QString();
 }
 
 void AOApplication::invalidate_lookup_cache() {
-  asset_lookup_cache.clear();
-  asset_missing_cache.clear();
-  dir_listing_cache.clear();
-  dir_listing_exist_cache.clear();
-  ini_cache.clear();
-}
-
-// Lowercase path components (for local storage)
-QString AOApplication::lowercasePath(const QString &path)
-{
-  QStringList components = path.split('/');
-  QStringList result;
-  for (const QString &component : components)
-  {
-    if (component.isEmpty())
-    {
-      continue;
-    }
-    result.append(component.toLower());
-  }
-  return result.join('/');
-}
-
-// URL-encode path for web requests (like webAO's encodeURI)
-// Uses encodeURI-compatible encoding (preserves safe characters like ! ' ( ) *)
-QString AOApplication::urlEncodePath(const QString &path)
-{
-  QStringList components = path.split('/');
-  QStringList encoded;
-  // Characters that encodeURI does NOT encode (excluding / which we handle via split)
-  const QByteArray safeChars = ";,?:@&=+$-_.!~*'()#";
-  for (const QString &component : components)
-  {
-    if (component.isEmpty())
-    {
-      continue;
-    }
-    QString percentEncoded = QUrl::toPercentEncoding(component, safeChars);
-    encoded.append(percentEncoded);
-  }
-  return encoded.join('/');
-}
-
-void AOApplication::invalidate_cached_path(const VPath &vpath) {
-  const QString path = vpath.toQString();
-  // Drop everything cached for the containing folder, not just the exact
-  // VPath: a downloaded file can change the result for its siblings and for
-  // the folder itself. For a plain top-level name, only drop that VPath.
-  const int slash = path.lastIndexOf(QLatin1Char('/'));
-  const QString prefix = slash >= 0 ? path.left(slash + 1)
-                                    : path + kPathCacheSeparator;
-
-  for (auto it = asset_lookup_cache.begin(); it != asset_lookup_cache.end();) {
-    if (it.key().startsWith(prefix))
-      it = asset_lookup_cache.erase(it);
-    else
-      ++it;
-  }
-
-  for (auto it = asset_missing_cache.begin(); it != asset_missing_cache.end();) {
-    if (it->startsWith(prefix))
-      it = asset_missing_cache.erase(it);
-    else
-      ++it;
-  }
-
-  // A file may have just appeared in an existing directory, so the cached
-  // case-sensitive directory listings can no longer be trusted.
+  m_lookup_cache.clear();
+  m_ini_cache.clear();
   dir_listing_cache.clear();
   dir_listing_exist_cache.clear();
 }

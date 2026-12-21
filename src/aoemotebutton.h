@@ -2,6 +2,7 @@
 #define AOEMOTEBUTTON_H
 
 #include "aoapplication.h"
+#include "webcache.h"
 #include <QPainter>
 #include <QDebug>
 #include <QPushButton>
@@ -31,7 +32,7 @@ private:
 
   int m_id = 0;
 
-  QString download_path;
+  AssetTicket m_download;
   QString m_char;
   int m_emote = 0;
   bool m_on = false;

@@ -3,7 +3,9 @@
 
 #include "aoapplication.h"
 #include "aoimage.h"
+#include "charicondisplay.h"
 #include "spriteanimation.h"
+#include "webcache.h"
 
 #include <QFile>
 #include <QFutureWatcher>
@@ -45,16 +47,18 @@ private:
   AOImage *ui_passworded;
   AOImage *ui_selector;
 
-  QString download_path;
+  CharIconDisplay m_display;
+  AssetTicket m_download;
   QPointer<QFutureWatcher<SpriteAnimation>> m_icon_watcher;
-  quint64 m_icon_generation = 0;
   QString m_loading_path;
   QSize m_loading_size;
 
+  void resolve_icon();
+  void start_icon_load(const QString &image_path);
   void set_webpath(const QString &relativePath);
-  void set_image_path(const QString &image_path);
   void finish_icon_load(QFutureWatcher<SpriteAnimation> *watcher,
-                        quint64 generation, const QString &cacheKey);
+                        quint64 generation, const QString &cacheKey,
+                        const QString &image_path);
   void apply_icon(const QPixmap &pixmap);
 
 protected:

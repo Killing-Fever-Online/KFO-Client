@@ -133,6 +133,7 @@ void TestDownloadScheduler::retryKeepsSubscribersAndRequeuesWithNewAttemptId()
   const WebCacheRequest ready = scheduler.makeReady(QStringLiteral("a"), firstAttempt);
   QVERIFY(ready.attemptId != 0);
   QVERIFY(ready.attemptId != firstAttempt);
+  QCOMPARE(ready.attempt, first.attempt + 1);
   QCOMPARE(scheduler.takeNextReady().attemptId, ready.attemptId);
   QCOMPARE(scheduler.inFlightCount(), 1);
 }

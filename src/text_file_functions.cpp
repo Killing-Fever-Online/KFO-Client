@@ -424,22 +424,15 @@ QString AOApplication::get_image_suffix(VPath path_to_check, bool static_image)
 QString AOApplication::read_char_ini(QString p_char, QString p_search_line,
                                      QString target_tag)
 {
-  QSettings settings(get_real_path(get_character_path(p_char, "char.ini")),
-                     QSettings::IniFormat);
-#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
-  settings.setIniCodec("UTF-8");
-#endif
-  settings.beginGroup(target_tag);
-  QString value = settings.value(p_search_line).value<QString>();
-  settings.endGroup();
-  return value;
+  const QString path = get_real_path(get_character_path(p_char, "char.ini"));
+  return m_ini_cache.stringValue(path, target_tag, p_search_line);
 }
 
 void AOApplication::set_char_ini(QString p_char, QString value,
                                  QString p_search_line, QString target_tag)
 {
-  QSettings settings(get_real_path(get_character_path(p_char, "char.ini")),
-                     QSettings::IniFormat);
+  const QString path = get_real_path(get_character_path(p_char, "char.ini"));
+  QSettings settings(path, QSettings::IniFormat);
 
 #if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
   settings.setIniCodec("UTF-8");
@@ -447,49 +440,36 @@ void AOApplication::set_char_ini(QString p_char, QString value,
   settings.beginGroup(target_tag);
   settings.setValue(p_search_line, value);
   settings.endGroup();
+  m_ini_cache.invalidate(path);
 }
 
 // returns all the values of target_tag
 QStringList AOApplication::read_ini_tags(VPath p_path, QString target_tag)
 {
   QStringList r_values;
-  QSettings settings(get_real_path(p_path), QSettings::IniFormat);
-#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
-  settings.setIniCodec("UTF-8");
-#endif
-  if (!target_tag.isEmpty())
-    settings.beginGroup(target_tag);
-  QStringList keys = settings.allKeys();
-  foreach (QString key, keys) {
-    QString value = settings.value(key).value<QString>();
+  const QString path = get_real_path(p_path);
+  const QStringList keys = m_ini_cache.allKeys(path, target_tag);
+  for (const QString &key : keys) {
+    const QString value = m_ini_cache.value(path, target_tag, key).value<QString>();
     r_values << key + "=" + value;
   }
-  if (!settings.group().isEmpty())
-    settings.endGroup();
   return r_values;
 }
 
 QStringList AOApplication::read_char_sets(VPath p_path)
 {
   QStringList r_values;
-  QSettings settings(get_real_path(p_path), QSettings::IniFormat);
-#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
-  settings.setIniCodec("UTF-8");
-#endif
+  const QString path = get_real_path(p_path);
 
-  QStringList groupNames = settings.childGroups();
-
-  foreach (const QString &group_name, groupNames) {
+  const QStringList groupNames = m_ini_cache.childGroups(path);
+  for (const QString &group_name : groupNames) {
     r_values << "category=" + group_name;
-    settings.beginGroup(group_name);
-
-    QStringList keys = settings.allKeys();
-    foreach (const QString &key, keys) {
-      QString value = settings.value(key).value<QString>();
+    const QStringList keys = m_ini_cache.allKeys(path, group_name);
+    for (const QString &key : keys) {
+      const QString value =
+          m_ini_cache.value(path, group_name, key).value<QString>();
       r_values << key + "=" + value;
     }
-
-    settings.endGroup();
   }
 
   return r_values;
@@ -885,7 +865,9 @@ QString AOApplication::get_effect(QString effect, QString p_char,
   {
     for (const VPath &path : missing_paths)
     {
-      if (!webcache()->requestAsset(AssetClass::Emote, path.toQString()).isEmpty())
+      const AssetTicket ticket =
+          webcache()->requestAsset(AssetClass::Emote, path.toQString());
+      if (ticket.isAvailable())
       {
         break;
       }
