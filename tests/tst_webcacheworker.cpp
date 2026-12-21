@@ -1,6 +1,8 @@
 #include "webcacheworker.h"
 
+#include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QHostAddress>
 #include <QMetaObject>
 #include <QNetworkReply>
@@ -40,6 +42,14 @@ public:
     m_delays.insert(path, delayMs);
   }
 
+  // Sends the headers and first chunk immediately, then the second chunk after
+  // gapMs so tests can observe in-progress state.
+  void respondStreamed(const QString &path, const QByteArray &first,
+                       const QByteArray &second, int gapMs)
+  {
+    m_streams.insert(path, {first, second, gapMs});
+  }
+
   QUrl url(const QString &path) const
   {
     return QUrl(QStringLiteral("http://127.0.0.1:%1%2")
@@ -64,6 +74,25 @@ private:
     const QString path = parts.size() > 1
         ? QString::fromUtf8(parts.at(1))
         : QStringLiteral("/");
+
+    if (m_streams.contains(path)) {
+      const StreamedResponse stream = m_streams.value(path);
+      ++m_active;
+      m_maxActive = (std::max)(m_maxActive, m_active);
+      const QByteArray headers = "HTTP/1.1 200 OK\r\nContent-Length: "
+          + QByteArray::number(stream.first.size() + stream.second.size())
+          + "\r\nConnection: close\r\n\r\n";
+      socket->write(headers + stream.first);
+      socket->flush();
+      const QByteArray second = stream.second;
+      QTimer::singleShot(stream.gapMs, socket, [this, socket, second] {
+        --m_active;
+        socket->write(second);
+        socket->flush();
+        socket->disconnectFromHost();
+      });
+      return;
+    }
     const int status = m_statuses.value(path, 200);
     const QByteArray body = m_bodies.value(path, QByteArrayLiteral("ok"));
     const int delayMs = m_delays.value(path, 0);
@@ -83,12 +112,20 @@ private:
     });
   }
 
+  struct StreamedResponse
+  {
+    QByteArray first;
+    QByteArray second;
+    int gapMs = 0;
+  };
+
   QTcpServer m_server;
   QHash<QTcpSocket *, QByteArray> m_buffers;
   QSet<QTcpSocket *> m_answered;
   QHash<QString, int> m_statuses;
   QHash<QString, QByteArray> m_bodies;
   QHash<QString, int> m_delays;
+  QHash<QString, StreamedResponse> m_streams;
   int m_active = 0;
   int m_maxActive = 0;
 };
@@ -107,6 +144,9 @@ private slots:
   void http404DoesNotCreateFile();
   void directoryResponseReturnsData();
   void requestsRunConcurrently();
+  void streamsAssetDataBeforeCompletion();
+  void cancelAbortsActiveDownload();
+  void cancelAffectsOnlyMatchingAttempt();
 
 private:
   WebCacheRequest requestFor(const QString &path, const QString &localPath = {});
@@ -265,6 +305,117 @@ void TestWebCacheWorker::requestsRunConcurrently()
   for (const WebCacheResult &result : std::as_const(m_results)) {
     QVERIFY2(result.succeeded(), qPrintable(result.errorString));
   }
+}
+
+static QByteArray readFileBytes(const QString &path)
+{
+  QFile file(path);
+  if (!file.open(QIODevice::ReadOnly)) {
+    return {};
+  }
+  return file.readAll();
+}
+
+// QSaveFile writes into a temporary sibling file until commit(), so bytes
+// streamed before completion are visible there rather than at localPath.
+static qint64 partialTempBytes(const QString &localPath)
+{
+  const QFileInfo info(localPath);
+  const QDir directory = info.absoluteDir();
+  const QString prefix = info.fileName() + QLatin1Char('.');
+  qint64 total = 0;
+  const QStringList names = directory.entryList(QDir::Files);
+  for (const QString &name : names) {
+    if (name.startsWith(prefix)) {
+      total += QFileInfo(directory.filePath(name)).size();
+    }
+  }
+  return total;
+}
+
+void TestWebCacheWorker::streamsAssetDataBeforeCompletion()
+{
+  const QByteArray first = QByteArrayLiteral("first-chunk-");
+  const QByteArray second = QByteArrayLiteral("second-chunk");
+  m_server->respondStreamed(QStringLiteral("/streamed.webp"), first, second, 250);
+  const QString localPath = m_temp.filePath(QStringLiteral("streamed.webp"));
+  WebCacheRequest request = requestFor(QStringLiteral("/streamed.webp"), localPath);
+  request.attemptId = 71;
+  QVERIFY(startRequest(request));
+
+  QTRY_VERIFY_WITH_TIMEOUT(partialTempBytes(localPath) >= first.size(), 1500);
+  QVERIFY(!QFile::exists(localPath));
+  QVERIFY(m_results.isEmpty());
+
+  QTRY_VERIFY_WITH_TIMEOUT(m_results.size() == 1, 5000);
+  QVERIFY2(m_results.first().succeeded(),
+           qPrintable(m_results.first().errorString));
+  QCOMPARE(readFileBytes(localPath), first + second);
+  QCOMPARE(partialTempBytes(localPath), qint64(0));
+}
+
+void TestWebCacheWorker::cancelAbortsActiveDownload()
+{
+  m_server->respondStreamed(QStringLiteral("/cancel.webp"),
+                            QByteArrayLiteral("partial-data"),
+                            QByteArrayLiteral("never-arrives"), 3000);
+  const QString localPath = m_temp.filePath(QStringLiteral("cancel.webp"));
+  WebCacheRequest request = requestFor(QStringLiteral("/cancel.webp"), localPath);
+  request.attemptId = 77;
+  QVERIFY(startRequest(request));
+  QTRY_VERIFY_WITH_TIMEOUT(partialTempBytes(localPath) > 0, 1500);
+
+  WebCacheWorker *worker = m_worker;
+  const bool invoked = QMetaObject::invokeMethod(
+      worker, "cancel", Qt::QueuedConnection, Q_ARG(quint64, quint64(77)));
+  QVERIFY2(invoked, "worker must expose cancel(quint64)");
+  QTRY_VERIFY_WITH_TIMEOUT(m_results.size() == 1, 1500);
+  QVERIFY(!m_results.first().succeeded());
+  QVERIFY(!QFile::exists(localPath));
+  QCOMPARE(partialTempBytes(localPath), qint64(0));
+}
+
+void TestWebCacheWorker::cancelAffectsOnlyMatchingAttempt()
+{
+  m_server->respondStreamed(QStringLiteral("/keep.webp"),
+                            QByteArrayLiteral("keep-part"),
+                            QByteArrayLiteral("-end"), 150);
+  m_server->respondStreamed(QStringLiteral("/drop.webp"),
+                            QByteArrayLiteral("drop-part"),
+                            QByteArrayLiteral("-end"), 3000);
+  const QString keepPath = m_temp.filePath(QStringLiteral("keep.webp"));
+  const QString dropPath = m_temp.filePath(QStringLiteral("drop.webp"));
+
+  WebCacheRequest keep = requestFor(QStringLiteral("/keep.webp"), keepPath);
+  keep.attemptId = 101;
+  WebCacheRequest drop = requestFor(QStringLiteral("/drop.webp"), dropPath);
+  drop.attemptId = 102;
+  QVERIFY(startRequest(keep));
+  QVERIFY(startRequest(drop));
+  QTRY_VERIFY_WITH_TIMEOUT(partialTempBytes(dropPath) > 0, 1500);
+
+  WebCacheWorker *worker = m_worker;
+  const bool invoked = QMetaObject::invokeMethod(
+      worker, "cancel", Qt::QueuedConnection, Q_ARG(quint64, quint64(102)));
+  QVERIFY2(invoked, "worker must expose cancel(quint64)");
+  QTRY_VERIFY_WITH_TIMEOUT(m_results.size() == 2, 2500);
+
+  bool sawKeep = false;
+  bool sawDrop = false;
+  for (const WebCacheResult &result : std::as_const(m_results)) {
+    if (result.request.attemptId == 101) {
+      sawKeep = true;
+      QVERIFY2(result.succeeded(), qPrintable(result.errorString));
+    }
+    else if (result.request.attemptId == 102) {
+      sawDrop = true;
+      QVERIFY(!result.succeeded());
+    }
+  }
+  QVERIFY(sawKeep);
+  QVERIFY(sawDrop);
+  QCOMPARE(readFileBytes(keepPath), QByteArrayLiteral("keep-part-end"));
+  QVERIFY(!QFile::exists(dropPath));
 }
 
 QTEST_GUILESS_MAIN(TestWebCacheWorker)
