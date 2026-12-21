@@ -73,3 +73,73 @@ target_include_directories(tst_spriteanimation PRIVATE ../src)
 target_link_libraries(tst_spriteanimation PRIVATE Qt6::Core Qt6::Gui Qt6::Test)
 
 add_test(NAME tst_spriteanimation COMMAND tst_spriteanimation)
+
+qt_add_executable(tst_assetpath
+  tst_assetpath.cpp
+  ../src/assetpath.cpp
+  ../src/assetpath.h
+)
+
+target_include_directories(tst_assetpath PRIVATE ../src)
+target_link_libraries(tst_assetpath PRIVATE Qt6::Core Qt6::Test)
+
+add_test(NAME tst_assetpath COMMAND tst_assetpath)
+
+qt_add_executable(tst_assetlookupcache
+  tst_assetlookupcache.cpp
+  ../src/assetlookupcache.cpp
+  ../src/assetlookupcache.h
+  ../src/assetpath.cpp
+  ../src/assetpath.h
+)
+
+target_include_directories(tst_assetlookupcache PRIVATE ../src)
+target_link_libraries(tst_assetlookupcache PRIVATE Qt6::Core Qt6::Test)
+
+add_test(NAME tst_assetlookupcache COMMAND tst_assetlookupcache)
+
+qt_add_executable(tst_inifilecache
+  tst_inifilecache.cpp
+  ../src/inifilecache.cpp
+  ../src/inifilecache.h
+)
+
+target_include_directories(tst_inifilecache PRIVATE ../src)
+target_link_libraries(tst_inifilecache PRIVATE Qt6::Core Qt6::Test)
+
+add_test(NAME tst_inifilecache COMMAND tst_inifilecache)
+
+qt_add_executable(tst_pendingcharselection
+  tst_pendingcharselection.cpp
+  ../src/pendingcharselection.cpp
+  ../src/pendingcharselection.h
+  ../src/assetpath.cpp
+  ../src/assetpath.h
+)
+
+target_include_directories(tst_pendingcharselection PRIVATE ../src)
+target_link_libraries(tst_pendingcharselection PRIVATE Qt6::Core Qt6::Test)
+
+add_test(NAME tst_pendingcharselection COMMAND tst_pendingcharselection)
+
+qt_add_executable(tst_charicondisplay
+  tst_charicondisplay.cpp
+  ../src/charicondisplay.cpp
+  ../src/charicondisplay.h
+)
+
+target_include_directories(tst_charicondisplay PRIVATE ../src)
+target_link_libraries(tst_charicondisplay PRIVATE Qt6::Core Qt6::Test)
+
+add_test(NAME tst_charicondisplay COMMAND tst_charicondisplay)
+
+qt_add_executable(tst_downloadscheduler
+  tst_downloadscheduler.cpp
+  ../src/downloadscheduler.cpp
+  ../src/downloadscheduler.h
+)
+
+target_include_directories(tst_downloadscheduler PRIVATE ../src)
+target_link_libraries(tst_downloadscheduler PRIVATE Qt6::Core Qt6::Network Qt6::Test)
+
+add_test(NAME tst_downloadscheduler COMMAND tst_downloadscheduler)
