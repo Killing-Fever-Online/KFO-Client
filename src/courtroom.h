@@ -995,6 +995,9 @@ private:
   void initialize_emotes();
   void refresh_emotes();
   void set_emote_page();
+  // Warms the sprites of the emotes shown on the open emote page for the
+  // character the player is using.
+  void preload_emote_page(int first_emote, int count);
   void set_emote_dropdown();
 
   void initialize_evidence();

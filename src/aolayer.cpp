@@ -332,53 +332,88 @@ void BackgroundLayer::on_webcache_download_failed(const QString &relativePath)
   load_image(position, desk);
 }
 
-bool CharLayer::download_image(QString p_filename, QString p_charname, bool p_is_preanim,
-                               bool p_reload_on_finish)
+AssetTicket CharLayer::request_sprite(const QString &p_filename,
+                                      const QString &p_charname,
+                                      bool p_is_preanim,
+                                      FetchPriority priority)
 {
   QString test_path = p_filename;
   // replace prefixes
-  QString prefix = p_filename.left(3);
+  const QString prefix = p_filename.left(3);
   if (prefix == "(a)" || prefix == "(b)" || prefix == "(c)")
     test_path = test_path.mid(3, -1);
   if (test_path == "-")
     test_path = "";
   if (test_path.isEmpty())
-    return false;
-  m_request_filename = p_filename;
-  m_request_char = p_charname;
-  m_request_preanim = p_is_preanim;
-  m_reload_on_finish = p_reload_on_finish;
-
+    return {};
   if (!ao_app->webcache()->remoteAssetsActive()) {
-    return false;
+    return {};
   }
 
   const QVector<VPath> pathlist =
       ao_app->get_emote_paths(p_filename, p_charname, p_is_preanim);
+  // Any spelling that already resolves locally satisfies the animation.
   for (int i = 0; i < 4 && i < pathlist.size(); ++i) {
     const VPath &path = pathlist[i];
-    if (path.toQString().isEmpty() || !ao_app->get_image_suffix(path).isEmpty()) {
-      continue;
-    }
-
-    const AssetTicket ticket = ao_app->webcache()->requestAsset(
-        AssetClass::Emote, path.toQString(), FetchPriority::High);
-    if (ticket.state == AssetAvailability::Pending) {
-      // A prefetch may request several animations for the same message back to
-      // back; keep all of them in flight instead of cancelling earlier ones.
-      if (m_pending_paths.contains(ticket.relativePath)) {
-        ao_app->webcache()->release(ticket);
-      }
-      else {
-        m_pending_paths.insert(ticket.relativePath);
-      }
-      return true;
-    }
-    if (ticket.state == AssetAvailability::Cached) {
-      return false;
-    }
+    if (!path.toQString().isEmpty() && !ao_app->get_image_suffix(path).isEmpty())
+      return {};
   }
-  return false;
+  for (int i = 0; i < 4 && i < pathlist.size(); ++i) {
+    const VPath &path = pathlist[i];
+    if (path.toQString().isEmpty())
+      continue;
+    const AssetTicket ticket = ao_app->webcache()->requestAsset(
+        AssetClass::Emote, path.toQString(), priority);
+    if (ticket.state == AssetAvailability::Pending)
+      return ticket;
+    if (ticket.state == AssetAvailability::Cached)
+      return {};
+  }
+  return {};
+}
+
+bool CharLayer::download_image(QString p_filename, QString p_charname, bool p_is_preanim,
+                               bool p_reload_on_finish)
+{
+  const AssetTicket ticket =
+      request_sprite(p_filename, p_charname, p_is_preanim, FetchPriority::High);
+  if (ticket.state != AssetAvailability::Pending)
+    return false;
+
+  m_request_filename = p_filename;
+  m_request_char = p_charname;
+  m_request_preanim = p_is_preanim;
+  m_reload_on_finish = p_reload_on_finish;
+  // A warmed sprite is now owned by this playback request.
+  m_prefetched_paths.remove(ticket.relativePath);
+  // A prefetch may request several animations for the same message back to
+  // back; keep all of them in flight instead of cancelling earlier ones.
+  if (m_pending_paths.contains(ticket.relativePath)) {
+    ao_app->webcache()->release(ticket);
+  }
+  else {
+    m_pending_paths.insert(ticket.relativePath);
+  }
+  return true;
+}
+
+bool CharLayer::prefetch_image(const QString &p_filename,
+                               const QString &p_charname, bool p_is_preanim,
+                               FetchPriority priority)
+{
+  const AssetTicket ticket =
+      request_sprite(p_filename, p_charname, p_is_preanim, priority);
+  if (ticket.state != AssetAvailability::Pending)
+    return false;
+
+  if (m_prefetched_paths.contains(ticket.relativePath)
+      || m_pending_paths.contains(ticket.relativePath)) {
+    ao_app->webcache()->release(ticket);
+  }
+  else {
+    m_prefetched_paths.insert(ticket.relativePath);
+  }
+  return true;
 }
 
 void CharLayer::load_image(QString p_filename, QString p_charname,
@@ -450,7 +485,9 @@ void CharLayer::load_image(QString p_filename, QString p_charname,
 
 void CharLayer::on_webcache_file_downloaded(const QString &relativePath)
 {
-  if (!m_pending_paths.remove(relativePath))
+  const bool was_prefetch = m_prefetched_paths.remove(relativePath);
+  const bool was_request = m_pending_paths.remove(relativePath);
+  if (!was_prefetch && !was_request)
   {
     return;
   }
@@ -464,10 +501,13 @@ void CharLayer::on_webcache_file_downloaded(const QString &relativePath)
         relativePath + ".ini", FetchPriority::Low);
     if (metadata.state == AssetAvailability::Pending)
     {
-      m_pending_paths.insert(metadata.relativePath);
+      if (was_request)
+        m_pending_paths.insert(metadata.relativePath);
+      else
+        m_prefetched_paths.insert(metadata.relativePath);
     }
   }
-  if (m_reload_on_finish)
+  if (was_request && m_reload_on_finish)
   {
     load_image(m_request_filename, m_request_char, duration, m_request_preanim);
   }
@@ -475,6 +515,7 @@ void CharLayer::on_webcache_file_downloaded(const QString &relativePath)
 
 void CharLayer::on_webcache_download_failed(const QString &relativePath)
 {
+  m_prefetched_paths.remove(relativePath);
   if (!m_pending_paths.remove(relativePath))
   {
     return;

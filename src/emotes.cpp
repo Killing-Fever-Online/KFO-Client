@@ -1,6 +1,7 @@
 #include "courtroom.h"
 
 #include "aoemotebutton.h"
+#include "emotepage.h"
 #include "options.h"
 
 void Courtroom::initialize_emotes()
@@ -177,6 +178,33 @@ void Courtroom::set_emote_page()
     f_emote->show();
     f_emote->setToolTip(QString::number(n_real_emote + 1) + ": " +
                         ao_app->get_emote_comment(current_char, n_real_emote));
+  }
+
+  preload_emote_page(current_emote_page * max_emotes_on_page, emotes_on_page);
+}
+
+void Courtroom::preload_emote_page(int first_emote, int count)
+{
+  if (current_char.isEmpty() || first_emote < 0 || count <= 0
+      || !ao_app->webcache()->remoteAssetsActive()) {
+    return;
+  }
+
+  const int total_emotes = ao_app->get_emote_number(current_char);
+  const int end = qMin(total_emotes, first_emote + count);
+  QStringList emotes;
+  QStringList preanims;
+  for (int n = first_emote; n < end; ++n) {
+    emotes.append(ao_app->get_emote(current_char, n));
+    preanims.append(ao_app->get_pre_emote(current_char, n));
+  }
+
+  // Warm the sprites of the open page at low priority so selecting or sending
+  // one of these emotes later does not wait on downloads.
+  for (const EmotePage::Sprite &sprite :
+       EmotePage::spritesToWarm(emotes, preanims)) {
+    ui_vp_player_char->prefetch_image(sprite.filename, current_char,
+                                      sprite.preanim, FetchPriority::Low);
   }
 }
 

@@ -85,6 +85,17 @@ target_link_libraries(tst_assetpath PRIVATE Qt6::Core Qt6::Test)
 
 add_test(NAME tst_assetpath COMMAND tst_assetpath)
 
+qt_add_executable(tst_emotepage
+  tst_emotepage.cpp
+  ../src/emotepage.cpp
+  ../src/emotepage.h
+)
+
+target_include_directories(tst_emotepage PRIVATE ../src)
+target_link_libraries(tst_emotepage PRIVATE Qt6::Core Qt6::Test)
+
+add_test(NAME tst_emotepage COMMAND tst_emotepage)
+
 qt_add_executable(tst_assetlookupcache
   tst_assetlookupcache.cpp
   ../src/assetlookupcache.cpp

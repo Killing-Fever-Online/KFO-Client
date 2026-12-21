@@ -217,6 +217,12 @@ public:
   // returns true if download is needed or not
   bool download_image(QString p_filename, QString p_charname, bool p_is_preanim,
                       bool p_reload_on_finish = true);
+  // Warms the first missing sprite candidate for one animation at the given
+  // priority without touching the layer's pending playback request. Warmed
+  // downloads fetch their .ini metadata like playback downloads, but never
+  // reload or restart playback.
+  bool prefetch_image(const QString &p_filename, const QString &p_charname,
+                      bool p_is_preanim, FetchPriority priority);
 
   void load_image(QString p_filename, QString p_charname, int p_duration, bool p_is_preanim);
   void play() override; // overloaded so we can play effects
@@ -244,6 +250,13 @@ private:
   bool m_request_preanim = false;
   bool m_reload_on_finish = true;
   QSet<QString> m_pending_paths;
+  QSet<QString> m_prefetched_paths;
+
+  // Returns a pending ticket for the first missing candidate of an animation,
+  // or an empty ticket when it is already available or has no candidate left.
+  AssetTicket request_sprite(const QString &p_filename,
+                             const QString &p_charname, bool p_is_preanim,
+                             FetchPriority priority);
 
   void on_animation_ready() override;
 

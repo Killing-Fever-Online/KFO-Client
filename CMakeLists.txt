@@ -25,6 +25,7 @@ qt_add_executable(Attorney_Online
   src/assetpath.h
   src/charicondisplay.h
   src/downloadscheduler.h
+  src/emotepage.h
   src/inifilecache.h
   src/pendingcharselection.h
   src/aoapplication.h
@@ -90,6 +91,7 @@ qt_add_executable(Attorney_Online
   src/assetpath.cpp
   src/charicondisplay.cpp
   src/downloadscheduler.cpp
+  src/emotepage.cpp
   src/inifilecache.cpp
   src/pendingcharselection.cpp
   src/aoapplication.cpp
