@@ -93,18 +93,19 @@ public:
 
   void append_char(char_type p_char) { char_list.append(p_char); }
   void append_evidence(evi_type p_evi) { evidence_list.append(p_evi); }
-  void append_music(QString f_music) { music_list.append(f_music); }
-  void append_area(QString f_area) { area_list.append(f_area); }
+  void append_music(QString f_music) { music_list.append(f_music); m_music_list_dirty = true; }
+  void append_area(QString f_area) { area_list.append(f_area); m_area_list_dirty = true; }
   void clear_chars() { char_list.clear(); }
   void clear_mute() { ui_mute_list->clear(); }
-  void clear_music() { music_list.clear(); }
-  void clear_areas() { area_list.clear(); }
+  void clear_music() { music_list.clear(); m_music_list_dirty = true; }
+  void clear_areas() { area_list.clear(); m_area_list_dirty = true; }
 
   void fix_last_area()
   {
     if (area_list.size() > 0) {
       QString malplaced = area_list.last();
       area_list.removeLast();
+      m_area_list_dirty = true;
       append_music(malplaced);
     }
   }
@@ -494,6 +495,8 @@ private:
   QVector<evi_type> evidence_list;
   QVector<QString> music_list;
   QVector<QString> area_list;
+  bool m_music_list_dirty = true;
+  bool m_area_list_dirty = true;
 
   QVector<int> arup_players;
   QVector<QString> arup_statuses;

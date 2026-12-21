@@ -20,7 +20,9 @@ void Courtroom::construct_char_select()
   ui_char_list->setColumnCount(2);
   ui_char_list->setHeaderLabels({"Name", "ID"});
   ui_char_list->setHeaderHidden(true);
-  ui_char_list->header()->setSectionResizeMode(QHeaderView::ResizeToContents);
+  // Large character lists make ResizeToContents recompute widths on every
+  // visibility change; size the column once after populating instead.
+  ui_char_list->header()->setSectionResizeMode(0, QHeaderView::Interactive);
   ui_char_list->hideColumn(1);
   ui_char_list->setDropIndicatorShown(true);
   ui_char_list->setObjectName("ui_char_list");
@@ -394,6 +396,7 @@ void Courtroom::character_loading_finished()
     }
   }
   ui_char_list->expandAll();
+  ui_char_list->resizeColumnToContents(0);
 
   if (!ao_app->demo_mode && ui_char_select_background->isVisible()) {
     filter_character_list();
@@ -429,6 +432,7 @@ void Courtroom::filter_character_list()
   const QString search_text = ui_char_search->text();
   const bool show_taken = ui_char_taken->isChecked();
 
+  ui_char_list->setUpdatesEnabled(false);
   for (int i = 0; i < char_list.size(); i++) {
     if (i >= ui_char_list_items.size())
       break;
@@ -444,16 +448,18 @@ void Courtroom::filter_character_list()
     const bool matches_search =
         f_char.name.contains(search_text, Qt::CaseInsensitive) ||
         f_char.category.contains(search_text, Qt::CaseInsensitive);
+    const bool hidden = (!show_taken && f_char.taken) || !matches_search;
 
-    if ((!show_taken && f_char.taken) || !matches_search) {
-      current_char_list_item->setHidden(true);
+    if (current_char_list_item->isHidden() != hidden)
+      current_char_list_item->setHidden(hidden);
+    if (hidden)
       continue;
-    }
 
-    current_char_list_item->setHidden(false);
-    current_char_list_item->setDisabled(f_char.taken);
+    if (current_char_list_item->isDisabled() != f_char.taken)
+      current_char_list_item->setDisabled(f_char.taken);
     ui_char_button_list_filtered.append(i);
   }
+  ui_char_list->setUpdatesEnabled(true);
 
   current_char_page = 0;
   set_char_select_page();

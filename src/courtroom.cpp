@@ -1928,8 +1928,12 @@ void Courtroom::enter_courtroom()
   else
     ui_additive->hide();
 
-  list_music();
-  list_areas();
+  // Character swaps re-enter the courtroom through PV; only rebuild the lists
+  // when the server actually sent new data.
+  if (m_music_list_dirty)
+    list_music();
+  if (m_area_list_dirty)
+    list_areas();
 
   switch (
       objection_state) // no need to reset these as it was done in set_widgets()
@@ -2024,6 +2028,7 @@ void Courtroom::list_music()
   if (ui_music_search->text() != "") {
     on_music_search_edited(ui_music_search->text());
   }
+  m_music_list_dirty = false;
 }
 
 // Todo: multithread this due to some servers having large as hell area list
@@ -2116,6 +2121,7 @@ void Courtroom::list_areas()
   if (ui_music_search->text() != "") {
     on_music_search_edited(ui_music_search->text());
   }
+  m_area_list_dirty = false;
 }
 
 void Courtroom::debug_message_handler(QtMsgType type, const QMessageLogContext &context,
@@ -7020,6 +7026,8 @@ void Courtroom::on_reload_theme_clicked()
   set_courtroom_size();
   set_widgets();
   update_character(m_cid, ui_iniswap_dropdown->itemText(ui_iniswap_dropdown->currentIndex()));
+  m_music_list_dirty = true;
+  m_area_list_dirty = true;
   enter_courtroom();
   gen_char_rgb_list(ao_app->get_chat(current_char));
 
