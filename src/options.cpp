@@ -708,7 +708,7 @@ void Options::setWebcacheEnabled(bool value)
 
 int Options::webcacheExpiryHours() const
 {
-  return config.value("webcache_expiry_hours", 24).toInt();
+  return config.value("webcache_expiry_hours", 168).toInt();
 }
 
 void Options::setWebcacheExpiryHours(int hours)
