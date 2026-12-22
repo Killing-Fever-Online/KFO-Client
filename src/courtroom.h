@@ -1141,6 +1141,7 @@ private slots:
   void on_take_that_clicked();
   void on_custom_objection_clicked();
   void show_custom_objection_menu(const QPoint &pos);
+  void select_custom_objection(QAction *p_action);
 
   void show_emote_menu(const QPoint &pos);
 

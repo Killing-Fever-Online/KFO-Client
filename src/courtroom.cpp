@@ -6744,19 +6744,55 @@ void Courtroom::on_custom_objections_failed(const QString &relativePath)
   }
 }
 
+void Courtroom::select_custom_objection(QAction *p_action)
+{
+  if (p_action == nullptr)
+    return;
+
+  if (p_action->text() == ao_app->read_char_ini(current_char, "custom_name", "Shouts") ||
+      p_action->text() == "Default")
+  {
+    objection_custom = "";
+  }
+  else
+  {
+    for (const CustomObjection &custom_objection : custom_objections_list)
+    {
+      if (custom_objection.name == p_action->text())
+      {
+        objection_custom = custom_objection.filename;
+        break;
+      }
+    }
+  }
+
+  ui_objection->set_image("objection");
+  ui_take_that->set_image("takethat");
+  ui_hold_it->set_image("holdit");
+  ui_custom_objection->set_image("custom_selected");
+  objection_state = 4;
+  custom_obj_menu->setDefaultAction(p_action);
+}
+
 void Courtroom::on_custom_objection_clicked()
 {
   if (objection_state == 4) {
     ui_custom_objection->set_image("custom");
     objection_state = 0;
+    ui_ic_chat_message->setFocus();
+    return;
   }
-  else {
-    ui_objection->set_image("objection");
-    ui_take_that->set_image("takethat");
-    ui_hold_it->set_image("holdit");
 
-    ui_custom_objection->set_image("custom_selected");
-    objection_state = 4;
+  // Left click opens the shout picker as well when the character has more
+  // than one custom objection; the picked shout is then toggled on.
+  if (custom_obj_menu->actions().size() > 1)
+  {
+    select_custom_objection(custom_obj_menu->exec(
+        ui_custom_objection->mapToGlobal(ui_custom_objection->rect().center())));
+  }
+  else
+  {
+    select_custom_objection(custom_obj_menu->defaultAction());
   }
 
   ui_ic_chat_message->setFocus();
@@ -6765,25 +6801,7 @@ void Courtroom::on_custom_objection_clicked()
 void Courtroom::show_custom_objection_menu(const QPoint &pos)
 {
   QPoint globalPos = ui_custom_objection->mapToGlobal(pos);
-  QAction *selecteditem = custom_obj_menu->exec(globalPos);
-  if (selecteditem) {
-    ui_objection->set_image("objection");
-    ui_take_that->set_image("takethat");
-    ui_hold_it->set_image("holdit");
-    ui_custom_objection->set_image("custom_selected");
-    if (selecteditem->text() == ao_app->read_char_ini(current_char, "custom_name", "Shouts") || selecteditem->text() == "Default")
-      objection_custom = "";
-    else {
-      foreach (CustomObjection custom_objection, custom_objections_list) {
-        if (custom_objection.name == selecteditem->text()) {
-          objection_custom = custom_objection.filename;
-          break;
-        }
-      }
-    }
-    objection_state = 4;
-    custom_obj_menu->setDefaultAction(selecteditem);
-  }
+  select_custom_objection(custom_obj_menu->exec(globalPos));
 }
 
 void Courtroom::on_realization_clicked()

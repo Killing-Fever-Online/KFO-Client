@@ -29,6 +29,7 @@ private slots:
   void directoryListingParsesIndex();
   void directoryListingDecodesCustomObjectionNames();
   void probeRacesCandidatesAndResolvesFirstHit();
+  void customObjectionSoundProbeReachesCharacterFolder();
   void probeReportsFailureWhenEveryCandidateFails();
   void probeReleasesRemainingCandidatesAfterHit();
 
@@ -385,6 +386,57 @@ void TestWebCache::probeRacesCandidatesAndResolvesFirstHit()
            qPrintable(QStringLiteral("max active requests: %1")
                           .arg(m_server->maxActiveRequests())));
   QTRY_COMPARE_WITH_TIMEOUT(m_cache->pendingDownloads(), 0, 5000);
+}
+
+void TestWebCache::customObjectionSoundProbeReachesCharacterFolder()
+{
+  // Same base-path order get_sfx_paths() produces for a multi custom objection
+  // sound: the character "sounds/" spelling first, the character folder itself
+  // second, then the misc/theme/general fallbacks.
+  const QStringList basePaths = {
+      QStringLiteral("characters/beatrice aa/sounds/custom_objections/blue truth (x2)"),
+      QStringLiteral("characters/beatrice aa/custom_objections/blue truth (x2)"),
+      QStringLiteral("themes/AOHDDark/misc/default/sounds/custom_objections/blue truth (x2)"),
+      QStringLiteral("themes/AOHDDark/misc/default/custom_objections/blue truth (x2)"),
+      QStringLiteral("misc/default/sounds/custom_objections/blue truth (x2)"),
+      QStringLiteral("misc/default/custom_objections/blue truth (x2)"),
+      QStringLiteral("themes/AOHDDark/sounds/custom_objections/blue truth (x2)"),
+      QStringLiteral("themes/AOHDDark/custom_objections/blue truth (x2)"),
+      QStringLiteral("themes/default/sounds/custom_objections/blue truth (x2)"),
+      QStringLiteral("themes/default/custom_objections/blue truth (x2)"),
+      QStringLiteral("sounds/custom_objections/blue truth (x2)"),
+      QStringLiteral("custom_objections/blue truth (x2)"),
+      QStringLiteral("sounds/general/custom_objections/blue truth (x2)"),
+  };
+  const QString winner =
+      QStringLiteral("characters/beatrice aa/custom_objections/blue truth (x2).opus");
+  auto encodedForms = [](const QString &candidate) {
+    QString spaced = candidate;
+    spaced.replace(QLatin1Char(' '), QStringLiteral("%20"));
+    QString fully = spaced;
+    fully.replace(QLatin1Char('('), QStringLiteral("%28"));
+    fully.replace(QLatin1Char(')'), QStringLiteral("%29"));
+    return QStringList{spaced, fully};
+  };
+  for (const QString &base : basePaths) {
+    for (const QString &extension : {QStringLiteral(".opus"), QStringLiteral(".mp3"),
+                                     QStringLiteral(".wav"), QStringLiteral(".ogg")}) {
+      const QString candidate = base + extension;
+      const bool isWinner = candidate == winner;
+      for (const QString &form : encodedForms(candidate)) {
+        m_server->respond(QStringLiteral("/base/") + form,
+                          isWinner ? 200 : 404,
+                          isWinner ? QByteArrayLiteral("blue-truth-sound")
+                                   : QByteArrayLiteral("missing"));
+      }
+    }
+  }
+  QSignalSpy probes(m_cache.get(), &WebCache::probeFinished);
+  const AssetProbeTicket ticket =
+      m_cache->requestFirstAvailable(AssetClass::Sfx, basePaths);
+  QCOMPARE(ticket.state, AssetAvailability::Pending);
+  QTRY_COMPARE_WITH_TIMEOUT(probes.count(), 1, 8000);
+  QCOMPARE(probes.takeFirst().at(1).toString(), winner);
 }
 
 void TestWebCache::probeReportsFailureWhenEveryCandidateFails()
