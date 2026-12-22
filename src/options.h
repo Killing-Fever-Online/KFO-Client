@@ -299,10 +299,6 @@ public:
   bool stopTypingIcon() const;
   void setStopTypingIcon(bool value);
 
-  // If Asset Streaming (for Remote Characters) is enabled
-  bool assetStreaming() const;
-  void setAssetStreaming(bool value);
-
   // If Image Streaming is enabled
   bool imageStreaming() const;
   void setImageStreaming(bool value);

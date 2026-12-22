@@ -6,7 +6,6 @@
 #include "options.h"
 #include "webcacheretry.h"
 
-#include <QCryptographicHash>
 #include <QDateTime>
 #include <QDirIterator>
 #include <QFileInfo>
@@ -16,10 +15,7 @@
 #include <QTimer>
 #include <QUrl>
 
-#include <limits>
-
 namespace {
-constexpr quint64 independentGeneration = (std::numeric_limits<quint64>::max)();
 constexpr int transferTimeoutMs = 60000;
 constexpr int maxConcurrentTransfers = 24;
 // A probe starts with the extensions of its first alternative and widens as
@@ -138,9 +134,8 @@ void WebCache::cancelTransferAttempt(const WebCacheRequest &request)
 void WebCache::cancelTransfersForOldGeneration()
 {
   const QList<DownloadScheduler::RemovedTransfer> removed =
-      m_scheduler.removeTransfers([](const WebCacheRequest &request) {
-        return request.generation != independentGeneration;
-      });
+      m_scheduler.removeTransfers(
+          [](const WebCacheRequest &) { return true; });
   for (const DownloadScheduler::RemovedTransfer &entry : removed) {
     if (entry.wasInFlight) {
       cancelTransferAttempt(entry.request);
@@ -202,9 +197,7 @@ void WebCache::onAssetFinished(const WebCacheResult &result)
     return;
   }
 
-  const bool isUrlTransfer = relativePath.contains("://");
-  if (!isUrlTransfer && result.request.generation != m_generation
-      && result.request.generation != independentGeneration) {
+  if (result.request.generation != m_generation) {
     m_scheduler.completeAttempt(attemptId);
     pumpTransfers();
     return;
@@ -655,66 +648,6 @@ void WebCache::onDirectoryFinished(const WebCacheResult &result)
 
   emit directoryDownloaded(relativePath, listing.files);
   emit directoryListingDownloaded(relativePath, listing.files, listing.folders);
-}
-
-QString WebCache::urlCachePath(const QString &remoteUrl) const
-{
-  const QUrl url(remoteUrl);
-  if (!url.isValid() || url.host().isEmpty()
-      || (url.scheme() != "http" && url.scheme() != "https")) {
-    return {};
-  }
-
-  const QString hash = QCryptographicHash::hash(url.toString().toUtf8(),
-                                                 QCryptographicHash::Sha256)
-                           .toHex()
-                           .left(20);
-  QString fileName = QFileInfo(url.path()).fileName().toLower();
-  if (fileName.isEmpty()) {
-    fileName = "asset";
-  }
-  return m_cacheRoot + "urls/" + hash + "-" + fileName;
-}
-
-QString WebCache::cachedUrlPath(const QString &remoteUrl) const
-{
-  if (!Options::getInstance().assetStreaming()) {
-    return {};
-  }
-
-  const QString localPath = urlCachePath(remoteUrl);
-  if (!localPath.isEmpty() && file_exists(localPath) && !isExpired(localPath)) {
-    return localPath;
-  }
-  return {};
-}
-
-AssetTicket WebCache::requestUrl(const QString &remoteUrl,
-                                 FetchPriority priority)
-{
-  if (!Options::getInstance().assetStreaming()) {
-    return {};
-  }
-  expireFailures();
-
-  const QUrl url(remoteUrl);
-  const QString key = url.toString();
-  const QString localPath = urlCachePath(key);
-  if (localPath.isEmpty() || isCoolingDown(key)) {
-    return {};
-  }
-  if (file_exists(localPath) && !isExpired(localPath)) {
-    return {AssetAvailability::Cached, key, 0};
-  }
-
-  WebCacheRequest request;
-  request.kind = WebCacheRequest::Kind::Asset;
-  request.url = url;
-  request.localPath = localPath;
-  request.relativePath = key;
-  request.generation = independentGeneration;
-  request.timeoutMs = transferTimeoutMs;
-  return submit(request, priority);
 }
 
 QString WebCache::cachedPath(const QString &relativePath,

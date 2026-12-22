@@ -78,10 +78,6 @@ public:
   // Returns true when the request is started or already pending.
   bool requestDirectory(const QString &relativePath, int maxFiles = 256);
 
-  AssetTicket requestUrl(const QString &remoteUrl,
-                         FetchPriority priority = FetchPriority::Normal);
-  QString cachedUrlPath(const QString &remoteUrl) const;
-
   void clearCache();
   qint64 getCacheSize() const;
   int pendingDownloads(const QString &excludedPrefix = {}) const;
@@ -143,7 +139,6 @@ private:
   void expireFailures();
   QString localPathFor(const QString &relativePath) const;
   QString remoteUrlFor(const QString &relativePath) const;
-  QString urlCachePath(const QString &remoteUrl) const;
 
   QString m_cacheRoot;
   QString m_remoteBase;

@@ -163,7 +163,6 @@ private:
   bool m_show_when_ready = false;
   bool m_load_continuous = false;
   int m_load_frame = 0;
-  QString m_pending_url;
 
 signals:
   void done();
@@ -172,8 +171,6 @@ protected slots:
   virtual void preanim_done();
   void shfx_timer_done();
   virtual void movie_ticker();
-  void on_url_downloaded(const QString &relativePath);
-  void on_url_failed(const QString &relativePath);
 
   virtual void fadeout_finished();
   virtual void fadein_finished();

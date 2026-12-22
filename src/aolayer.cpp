@@ -15,10 +15,6 @@ static QThreadPool *thread_pool;
 AOLayer::AOLayer(QWidget *p_parent, AOApplication *p_ao_app) : QLabel(p_parent)
 {
   ao_app = p_ao_app;
-  connect(ao_app->webcache(), &WebCache::fileDownloaded,
-          this, &AOLayer::on_url_downloaded);
-  connect(ao_app->webcache(), &WebCache::downloadFailed,
-          this, &AOLayer::on_url_failed);
 
   // used for culling images when their max_duration is exceeded
   shfx_timer = new QTimer(this);
@@ -847,31 +843,9 @@ bool AOLayer::consume_animation_metadata(const QString &relativePath)
 
 void AOLayer::start_playback(QString p_image)
 {
-  m_pending_url.clear();
   if (p_image == "") {
     this->kill();
     return;
-  }
-
-  if (p_image.startsWith("http") && Options::getInstance().assetStreaming()) {
-    QString cachedPath = ao_app->webcache()->cachedUrlPath(p_image);
-    if (cachedPath.isEmpty()) {
-      const AssetTicket ticket =
-          ao_app->webcache()->requestUrl(p_image, FetchPriority::High);
-      if (ticket.state == AssetAvailability::Cached) {
-        cachedPath = ao_app->webcache()->cachedUrlPath(p_image);
-      }
-      else if (ticket.state == AssetAvailability::Pending) {
-        m_pending_url = ticket.relativePath;
-        cachedPath =
-            ao_app->get_real_path(ao_app->get_misc_path("default", "loading"));
-      }
-      if (cachedPath.isEmpty()) {
-        this->kill();
-        return;
-      }
-    }
-    p_image = cachedPath;
   }
 
   this->show();
@@ -1256,31 +1230,6 @@ void AOLayer::invert() {
   QImage image = this->pixmap().toImage();
   image.invertPixels(QImage::InvertRgb);
   this->setPixmap(QPixmap::fromImage(image));
-}
-
-void AOLayer::on_url_downloaded(const QString &relativePath)
-{
-  if (m_pending_url.isEmpty() || relativePath != m_pending_url) {
-    return;
-  }
-
-  const QString remoteUrl = m_pending_url;
-  m_pending_url.clear();
-  const QString localPath = ao_app->webcache()->cachedUrlPath(remoteUrl);
-  if (localPath.isEmpty()) {
-    kill();
-    return;
-  }
-  start_playback(localPath);
-}
-
-void AOLayer::on_url_failed(const QString &relativePath)
-{
-  if (m_pending_url.isEmpty() || relativePath != m_pending_url) {
-    return;
-  }
-  m_pending_url.clear();
-  kill();
 }
 
 void AOLayer::fade(bool in, int duration)
