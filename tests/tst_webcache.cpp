@@ -27,6 +27,7 @@ private slots:
   void sharedTicketSurvivesFirstRelease();
   void independentRequestsCompleteTogether();
   void directoryListingParsesIndex();
+  void directoryListingDecodesCustomObjectionNames();
   void probeRacesCandidatesAndResolvesFirstHit();
   void probeReportsFailureWhenEveryCandidateFails();
   void probeReleasesRemainingCandidatesAfterHit();
@@ -294,6 +295,46 @@ void TestWebCache::directoryListingParsesIndex()
   QCOMPARE(args.at(0).toString(), QStringLiteral("evidence"));
   QCOMPARE(args.at(1).toStringList(), QStringList({QStringLiteral("1.png")}));
   QCOMPARE(args.at(2).toStringList(), QStringList({QStringLiteral("folder")}));
+}
+
+void TestWebCache::directoryListingDecodesCustomObjectionNames()
+{
+  // The custom_objections listings as the asset host serves them: percent
+  // encoded hrefs (spaces, "!", brackets) and a character folder with a space.
+  m_server->respond(QStringLiteral("/base/characters/housemd/custom_objections/"),
+                    200, QByteArrayLiteral(
+                             "<a href=\"../\">../</a>"
+                             "<a href=\"huh%21.opus\">huh!.opus</a>"
+                             "<a href=\"huh%21.webp\">huh!.webp</a>"
+                             "<a href=\"persona%21.opus\">persona!.opus</a>"
+                             "<a href=\"persona%21.webp\">persona!.webp</a>"));
+  m_server->respond(QStringLiteral("/base/characters/beatrice%20aa/custom_objections/"),
+                    200, QByteArrayLiteral(
+                             "<a href=\"../\">../</a>"
+                             "<a href=\"blue%20truth%20%28x2%29.opus\">blue truth (x2).opus</a>"
+                             "<a href=\"blue%20truth%20%28x2%29.webp\">blue truth (x2).webp</a>"
+                             "<a href=\"blue%20truth.opus\">blue truth.opus</a>"
+                             "<a href=\"blue%20truth.webp\">blue truth.webp</a>"));
+  QSignalSpy listings(m_cache.get(), &WebCache::directoryDownloaded);
+
+  QVERIFY(m_cache->requestDirectory(QStringLiteral("characters/housemd/custom_objections")));
+  QVERIFY(m_cache->requestDirectory(QStringLiteral("characters/beatrice aa/custom_objections")));
+
+  QTRY_COMPARE_WITH_TIMEOUT(listings.count(), 2, 5000);
+  QHash<QString, QStringList> byPath;
+  for (int i = 0; i < listings.count(); ++i)
+  {
+    const QList<QVariant> args = listings.at(i);
+    byPath.insert(args.at(0).toString(), args.at(1).toStringList());
+  }
+  QCOMPARE(byPath.value(QStringLiteral("characters/housemd/custom_objections")),
+           QStringList({QStringLiteral("huh!.opus"), QStringLiteral("huh!.webp"),
+                        QStringLiteral("persona!.opus"), QStringLiteral("persona!.webp")}));
+  QCOMPARE(byPath.value(QStringLiteral("characters/beatrice aa/custom_objections")),
+           QStringList({QStringLiteral("blue truth (x2).opus"),
+                        QStringLiteral("blue truth (x2).webp"),
+                        QStringLiteral("blue truth.opus"),
+                        QStringLiteral("blue truth.webp")}));
 }
 
 void TestWebCache::probeRacesCandidatesAndResolvesFirstHit()

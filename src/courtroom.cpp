@@ -6669,6 +6669,27 @@ void Courtroom::refresh_custom_objections()
     custom_objections_list.append(custom_objection);
   }
 
+  // Fetch the listed custom objection art and sound up front so a menu pick
+  // plays without waiting on the asset host.
+  if (ao_app->webcache()->remoteAssetsActive())
+  {
+    const QString chat_misc = ao_app->get_chat(current_char);
+    for (const CustomObjection &custom_objection : custom_objections_list)
+    {
+      const QString basename =
+          custom_objection.filename.left(custom_objection.filename.lastIndexOf('.'));
+      if (basename.isEmpty())
+      {
+        continue;
+      }
+      ao_app->webcache()->requestAsset(
+          AssetClass::Emote,
+          ao_app->get_character_path(current_char, "custom_objections/" + basename).toQString(),
+          FetchPriority::Low);
+      ao_app->download_sfx("custom_objections/" + basename, chat_misc, current_char);
+    }
+  }
+
   if (selected_action != nullptr)
   {
     custom_obj_menu->setDefaultAction(selected_action);

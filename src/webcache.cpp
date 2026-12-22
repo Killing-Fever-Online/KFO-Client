@@ -598,6 +598,7 @@ bool WebCache::requestDirectory(const QString &relativePath, int maxFiles)
   request.timeoutMs = transferTimeoutMs;
   m_pending_directories.insert(basePath, request.attemptId);
 
+  qDebug() << "WebCache: Fetching directory" << remoteUrl;
   dispatch(m_directory_worker, request);
   return true;
 }
