@@ -683,7 +683,6 @@ void AOOptionsDialog::setupUI()
   FROM_UI(QCheckBox, hide_typing_cb)
   FROM_UI(QCheckBox, stop_typing_cb)
   FROM_UI(QCheckBox, menu_bar_visible_btn_cb)
-  FROM_UI(QCheckBox, image_streaming_cb)
 
   registerOption<QDoubleSpinBox, double>("theme_scaling_factor_sb",
                                 &Options::themeScalingFactor,
@@ -777,9 +776,6 @@ void AOOptionsDialog::setupUI()
   registerOption<QCheckBox, bool>("auto_updates_cb",
                                   &Options::autoUpdates,
                                   &Options::setAutoUpdates);
-  registerOption<QCheckBox, bool>("image_streaming_cb",
-                                  &Options::imageStreaming,
-                                  &Options::setImageStreaming);
 
   // Webcache settings
   FROM_UI(QCheckBox, webcache_enabled_cb)

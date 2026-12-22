@@ -299,10 +299,6 @@ public:
   bool stopTypingIcon() const;
   void setStopTypingIcon(bool value);
 
-  // If Image Streaming is enabled
-  bool imageStreaming() const;
-  void setImageStreaming(bool value);
-
   // If the buttons that open the GM/Player Screen are hidden or not
   bool menuBarLocked() const;
   void setMenuBarLocked(bool value);

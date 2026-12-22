@@ -665,16 +665,6 @@ void Options::setStopTypingIcon(bool value)
   config.setValue("stop_typing", value);
 }
 
-bool Options::imageStreaming() const
-{
-  return config.value("image_streaming", false).toBool();
-}
-
-void Options::setImageStreaming(bool value)
-{
-  config.setValue("image_streaming", value);
-}
-
 bool Options::menuBarLocked() const
 {
   return config.value("menu_bar_visible_btn", true).toBool();

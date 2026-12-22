@@ -499,11 +499,9 @@ Courtroom::Courtroom(AOApplication *p_ao_app) : QMainWindow()
   QAction* action_reload_theme = new QAction("Reload theme", this);
   QAction* action_call_mod = new QAction("Call mod", this);
   QAction* action_open_dl_manager = new QAction("DL Manager", this);
-  QAction* action_image_streaming = new QAction("Image streaming", this);
   QAction* action_settings = new QAction("Settings", this);
   QAction* action_return_lobby = new QAction("Return to Lobby", this);
   QAction* action_demo_controls = new QAction("Demo Controls...", this);
-  action_image_streaming->setEnabled(false);
   action_reload_theme->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_R));
   action_change_character->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_T));
   action_open_dl_manager->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_G));
@@ -558,7 +556,6 @@ Courtroom::Courtroom(AOApplication *p_ao_app) : QMainWindow()
   MainMenu->addAction(action_call_mod);            //  MAIN TAB
   MainMenu->addSeparator();                       //
   MainMenu->addAction(action_open_dl_manager);   //
-  MainMenu->addAction(action_image_streaming);  //
   MainMenu->addAction(action_settings);        //
   MainMenu->addAction(action_return_lobby);   //
   MainMenu->addAction(action_demo_controls);  //
