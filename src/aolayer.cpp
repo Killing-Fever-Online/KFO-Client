@@ -72,8 +72,6 @@ InterfaceLayer::InterfaceLayer(QWidget *p_parent, AOApplication *p_ao_app)
 StickerLayer::StickerLayer(QWidget *p_parent, AOApplication *p_ao_app)
     : AOLayer(p_parent, p_ao_app)
 {
-  connect(ao_app->webcache(), &WebCache::fileDownloaded, this, &StickerLayer::on_webcache_file_downloaded);
-  connect(ao_app->webcache(), &WebCache::downloadFailed, this, &StickerLayer::on_webcache_download_failed);
 }
 
 QString AOLayer::find_image(QStringList p_list)
@@ -730,82 +728,23 @@ void StickerLayer::load_image(QString p_charname)
   if (Options::getInstance().customChatboxEnabled())
     p_miscname = ao_app->get_chat(p_charname);
   transform_mode = ao_app->get_misc_scaling(p_miscname);
-  QString final_image = ao_app->get_image("sticker/" + p_charname, Options::getInstance().theme(), Options::getInstance().subTheme(), ao_app->default_theme, p_miscname);
-
-  m_pending_path.clear();
-  m_pending_charname = p_charname;
-  if (ao_app->webcache()->remoteAssetsActive())
-  {
-    const QVector<VPath> pathlist = ao_app->get_asset_paths("sticker/" + p_charname,
-        Options::getInstance().theme(), Options::getInstance().subTheme(),
-        ao_app->default_theme, p_miscname, "", "placeholder");
-    for (const VPath &path : pathlist)
-    {
-      if (path.toQString().contains("placeholder"))
-      {
-        continue;
-      }
-      if (!ao_app->get_image_suffix(path).isEmpty())
-      {
-        break;
-      }
-
-      const AssetTicket ticket = ao_app->webcache()->requestAsset(
-          AssetClass::Emote, path.toQString(), FetchPriority::High);
-      if (ticket.state == AssetAvailability::Pending)
-      {
-        m_pending_metadata_path.clear();
-        m_pending_path = ticket.relativePath;
-        return;
-      }
-      if (ticket.state == AssetAvailability::Cached)
-      {
-        final_image = ao_app->get_image("sticker/" + p_charname,
-            Options::getInstance().theme(), Options::getInstance().subTheme(),
-            ao_app->default_theme, p_miscname);
-        break;
-      }
-    }
-  }
-
+  // Stickers are local theme art: nothing is fetched for them with asset
+  // streaming, and a theme without a sticker is not worth a warning.
+  const QString final_image = ao_app->get_image_path(ao_app->get_asset_paths(
+      "sticker/" + p_charname, Options::getInstance().theme(),
+      Options::getInstance().subTheme(), ao_app->default_theme, p_miscname));
   start_playback(final_image);
   play();
-}
-
-void StickerLayer::on_webcache_file_downloaded(const QString &relativePath)
-{
-  if (consume_animation_metadata(relativePath))
-  {
-    last_path.clear();
-    load_image(m_pending_charname);
-    return;
-  }
-  if (relativePath != m_pending_path || m_pending_path.isEmpty())
-  {
-    return;
-  }
-  m_pending_path.clear();
-  request_animation_metadata(relativePath);
-  load_image(m_pending_charname);
-}
-
-void StickerLayer::on_webcache_download_failed(const QString &relativePath)
-{
-  if (consume_animation_metadata(relativePath))
-  {
-    return;
-  }
-  if (relativePath != m_pending_path || m_pending_path.isEmpty())
-  {
-    return;
-  }
-  m_pending_path.clear();
-  load_image(m_pending_charname);
 }
 
 void CharLayer::start_playback(QString p_image)
 {
   movie_effects.clear();
+  // Frames are decoded on a worker thread; drop the previous animation's last
+  // frame so it cannot stay on screen while the new one is being loaded.
+  if (!p_image.isEmpty() && !continuous
+      && !(last_path == p_image && !force_continuous))
+    this->clear();
   AOLayer::start_playback(p_image);
   play();
 }

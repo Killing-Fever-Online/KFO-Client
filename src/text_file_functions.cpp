@@ -1,5 +1,6 @@
 #include "text_file_functions.h"
 #include "aoutils.h"
+#include "blippaths.h"
 #include "options.h"
 #include "webcache.h"
 
@@ -511,25 +512,21 @@ QString AOApplication::get_blip_name(QString p_char)
 
 QString AOApplication::get_blips(QString p_char)
 {
-  QString f_result = get_blip_name(p_char);
+  const QString blip_name = get_blip_name(p_char);
 
-  if (!file_exists(get_sfx_suffix(get_sounds_path(f_result)))) {
-    if (file_exists(get_sfx_suffix(get_sounds_path("../blips/" + f_result))))
-      return "../blips/" + f_result; // Return the cool kids variant
+  if (file_exists(get_sfx_suffix(
+          get_sounds_path(BlipPaths::blipsFolderRelative(blip_name)))))
+    return BlipPaths::blipsFolderRelative(blip_name); // Return the cool kids variant
 
-    return "sfx-blip" + f_result; // Return legacy variant
-  }
-  return f_result;
+  return BlipPaths::legacyRelative(blip_name); // Return legacy variant
 }
 
 AssetProbeTicket AOApplication::download_blips(QString p_char)
 {
-  const QString f_result = get_blip_name(p_char);
-  const QVector<VPath> pathlist = {
-      get_sounds_path(f_result),
-      get_sounds_path("../blips/" + f_result),
-      get_sounds_path("sfx-blip" + f_result),
-  };
+  const QString blip_name = get_blip_name(p_char);
+  QVector<VPath> pathlist;
+  for (const QString &sound_path : BlipPaths::soundPaths(blip_name))
+    pathlist.append(VPath(sound_path));
   return download_audio_asset(pathlist, AssetClass::Blips);
 }
 

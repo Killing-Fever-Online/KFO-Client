@@ -341,14 +341,6 @@ class StickerLayer : public AOLayer {
 public:
   StickerLayer(QWidget *p_parent, AOApplication *p_ao_app);
   void load_image(QString p_charname);
-
-private:
-  QString m_pending_charname;
-  QString m_pending_path;
-
-private slots:
-  void on_webcache_file_downloaded(const QString &relativePath);
-  void on_webcache_download_failed(const QString &relativePath);
 };
 
 #endif // AOLAYER_H

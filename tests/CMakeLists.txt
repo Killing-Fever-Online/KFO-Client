@@ -107,6 +107,16 @@ target_link_libraries(tst_backgroundpositions PRIVATE Qt6::Core Qt6::Test)
 
 add_test(NAME tst_backgroundpositions COMMAND tst_backgroundpositions)
 
+qt_add_executable(tst_blippaths
+  tst_blippaths.cpp
+  ../src/blippaths.h
+)
+
+target_include_directories(tst_blippaths PRIVATE ../src)
+target_link_libraries(tst_blippaths PRIVATE Qt6::Core Qt6::Test)
+
+add_test(NAME tst_blippaths COMMAND tst_blippaths)
+
 qt_add_executable(tst_emotepage
   tst_emotepage.cpp
   ../src/emotepage.cpp

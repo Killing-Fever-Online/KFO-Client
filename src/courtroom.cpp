@@ -2292,12 +2292,12 @@ void Courtroom::on_chat_return_pressed()
   // immediate_preanim#%
 
   QStringList packet_contents;
-  QString f_side;
-
-  if (selected_side == "")
+  // The position dropdown is what the player sees, so its text is the side
+  // that goes out with the message; an empty dropdown means the character's
+  // own side.
+  QString f_side = ui_pos_dropdown->currentText().trimmed();
+  if (f_side.isEmpty())
     f_side = ao_app->get_char_side(current_char);
-  else
-    f_side = selected_side;
 
   int f_desk_mod = DESK_SHOW;
 
