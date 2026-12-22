@@ -689,7 +689,7 @@
                  <string>Download and cache assets from the server's ASS URL. Disable to ignore the ASS URL and use only local base and mount assets.</string>
                 </property>
                 <property name="text">
-                 <string>Server Asset Cache (ASS):</string>
+                 <string>Asset Streaming:</string>
                 </property>
                </widget>
               </item>
