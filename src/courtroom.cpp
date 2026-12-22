@@ -2794,6 +2794,17 @@ bool Courtroom::prefetch_pending_chatmessage_assets()
     }
   }
 
+  // download the character's custom chatbox when it is allowed to be used
+  if (Options::getInstance().customChatboxEnabled())
+  {
+    const QString chat_misc = ao_app->get_chat(pending_chatmessage[CHAR_NAME]);
+    if (!chat_misc.isEmpty())
+    {
+      dl_count += ui_vp_chatbox->download_image(QStringLiteral("chat"),
+                                                chat_misc).isPending();
+    }
+  }
+
   // download the character's blips
   dl_count += ao_app->download_blips(pending_chatmessage[CHAR_NAME]).isPending();
 
@@ -3754,7 +3765,8 @@ void Courtroom::initialize_chatbox()
   }
   else // Aw yeah dude do some showname magic
   {
-    if (!ui_vp_chatbox->set_image("chat", p_misc))
+    if (!ui_vp_chatbox->set_image("chat", p_misc)
+        && !ui_vp_chatbox->isDownloadPending())
       ui_vp_chatbox->set_image("chatbox", p_misc);
 
 

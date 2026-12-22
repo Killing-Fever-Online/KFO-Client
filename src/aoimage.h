@@ -27,9 +27,13 @@ public:
 
   bool set_image(QString p_image, QString p_misc = "");
   void set_size_and_pos(QString identifier);
+  // Starts the first missing download for the image and returns its ticket
+  // (Pending while a download runs, Cached when the file is already there).
+  AssetTicket download_image(const QString &p_image, const QString &p_misc);
+  // True while a download started by set_image is still in flight.
+  bool isDownloadPending() const { return !m_pending_path.isEmpty(); }
 
 private:
-  AssetTicket download_image(const QString &p_image, const QString &p_misc);
   void retry_download(const QString &relativePath);
   QString m_image;
   QString m_misc;
