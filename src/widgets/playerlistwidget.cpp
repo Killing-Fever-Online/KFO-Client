@@ -5,6 +5,7 @@
 #include "courtroom.h"
 #include "moderation_functions.h"
 #include "options.h"
+#include "webcache.h"
 #include "widgets/moderator_dialog.h"
 
 #include <QAction>
@@ -31,6 +32,14 @@ PlayerListWidget::PlayerListWidget(AOApplication *ao_app, QWidget *parent)
 
   connect(this, &PlayerListWidget::customContextMenuRequested, this,
           &PlayerListWidget::onCustomContextMenuRequested);
+  connect(ao_app->webcache(), &WebCache::fileDownloaded,
+          this, &PlayerListWidget::retryIconDownload);
+  connect(ao_app->webcache(), &WebCache::downloadFailed,
+          this, &PlayerListWidget::retryIconDownload);
+  connect(ao_app->webcache(), &WebCache::extensionsLoaded,
+          this, &PlayerListWidget::reloadPlayerIcons);
+  connect(ao_app->webcache(), &WebCache::extensionsFailed,
+          this, &PlayerListWidget::reloadPlayerIcons);
 }
 
 PlayerListWidget::~PlayerListWidget() {}
@@ -277,6 +286,7 @@ void PlayerListWidget::addPlayer(int playerId)
 
 void PlayerListWidget::removePlayer(int playerId)
 {
+  m_pending_icon_paths.remove(playerId);
   if (active_moderator_menu.first == playerId && active_moderator_menu.second)
   {
     delete active_moderator_menu.second;
@@ -442,13 +452,8 @@ void PlayerListWidget::updatePlayer(int playerId, bool updateIcon)
 
   if (updateIcon)
   {
-    QString icon_path;
-    if (!data.character.isEmpty())
-    {
-      icon_path = ao_app->get_image_suffix(
-          ao_app->get_character_path(data.character, "char_icon"), true);
-    }
-    item->setIcon(0, icon_path.isEmpty() ? QIcon() : QIcon(icon_path));
+    m_pending_icon_paths.remove(playerId);
+    updatePlayerIcon(playerId);
   }
 
   if (data.character.isEmpty())
@@ -467,6 +472,57 @@ void PlayerListWidget::updatePlayer(int playerId, bool updateIcon)
     tooltip += "\n" + data.desc;
   }
   item->setToolTip(0, tooltip);
+}
+
+void PlayerListWidget::updatePlayerIcon(int playerId)
+{
+  auto data_it = m_player_map.find(playerId);
+  QTreeWidgetItem *item = m_item_map.value(playerId, nullptr);
+  if (data_it == m_player_map.end() || !item)
+  {
+    return;
+  }
+  PlayerData &data = data_it.value();
+
+  QString icon_path;
+  if (!data.character.isEmpty())
+  {
+    const VPath character_icon =
+        ao_app->get_character_path(data.character, "char_icon");
+    icon_path = ao_app->get_image_suffix(character_icon);
+    if (icon_path.isEmpty())
+    {
+      const AssetTicket ticket = ao_app->webcache()->requestAsset(
+          AssetClass::CharIcon, character_icon.toQString());
+      if (ticket.state == AssetAvailability::Pending)
+      {
+        m_pending_icon_paths.insert(playerId, ticket.relativePath);
+        item->setIcon(0, QIcon());
+        return;
+      }
+      icon_path = ao_app->get_image_suffix(character_icon);
+    }
+  }
+  item->setIcon(0, icon_path.isEmpty() ? QIcon() : QIcon(icon_path));
+}
+
+void PlayerListWidget::retryIconDownload(const QString &relativePath)
+{
+  const QList<int> player_ids = m_pending_icon_paths.keys(relativePath);
+  for (const int player_id : player_ids)
+  {
+    m_pending_icon_paths.remove(player_id);
+    updatePlayerIcon(player_id);
+  }
+}
+
+void PlayerListWidget::reloadPlayerIcons()
+{
+  const QList<int> player_ids = m_player_map.keys();
+  for (const int player_id : player_ids)
+  {
+    updatePlayerIcon(player_id);
+  }
 }
 
 QString PlayerListWidget::playerlistFormatString() const

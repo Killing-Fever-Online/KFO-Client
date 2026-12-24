@@ -1,10 +1,17 @@
 #include "text_file_functions.h"
 #include "aoutils.h"
+#include "blippaths.h"
 #include "options.h"
+#include "webcache.h"
 
 QStringList AOApplication::get_list_file(VPath path)
 {
-  return get_list_file(get_real_path(path));
+  const QString resolved = get_real_path(path);
+  if (resolved.isEmpty())
+  {
+    requestExactPaths(QVector<VPath>{path});
+  }
+  return get_list_file(resolved);
 }
 
 QStringList AOApplication::get_list_file(QString p_file)
@@ -128,7 +135,12 @@ QMultiMap<QString, QString> AOApplication::load_demo_logs_list() const
 QString AOApplication::read_design_ini(QString p_identifier,
                                        VPath p_design_path)
 {
-  return read_design_ini(p_identifier, get_real_path(p_design_path));
+  const QString path = get_real_path(p_design_path);
+  if (path.isEmpty())
+  {
+    requestExactPaths(QVector<VPath>{p_design_path});
+  }
+  return read_design_ini(p_identifier, path);
 }
 
 QString AOApplication::read_design_ini(QString p_identifier,
@@ -413,22 +425,15 @@ QString AOApplication::get_image_suffix(VPath path_to_check, bool static_image)
 QString AOApplication::read_char_ini(QString p_char, QString p_search_line,
                                      QString target_tag)
 {
-  QSettings settings(get_real_path(get_character_path(p_char, "char.ini")),
-                     QSettings::IniFormat);
-#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
-  settings.setIniCodec("UTF-8");
-#endif
-  settings.beginGroup(target_tag);
-  QString value = settings.value(p_search_line).value<QString>();
-  settings.endGroup();
-  return value;
+  const QString path = get_real_path(get_character_path(p_char, "char.ini"));
+  return m_ini_cache.stringValue(path, target_tag, p_search_line);
 }
 
 void AOApplication::set_char_ini(QString p_char, QString value,
                                  QString p_search_line, QString target_tag)
 {
-  QSettings settings(get_real_path(get_character_path(p_char, "char.ini")),
-                     QSettings::IniFormat);
+  const QString path = get_real_path(get_character_path(p_char, "char.ini"));
+  QSettings settings(path, QSettings::IniFormat);
 
 #if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
   settings.setIniCodec("UTF-8");
@@ -436,49 +441,36 @@ void AOApplication::set_char_ini(QString p_char, QString value,
   settings.beginGroup(target_tag);
   settings.setValue(p_search_line, value);
   settings.endGroup();
+  m_ini_cache.invalidate(path);
 }
 
 // returns all the values of target_tag
 QStringList AOApplication::read_ini_tags(VPath p_path, QString target_tag)
 {
   QStringList r_values;
-  QSettings settings(get_real_path(p_path), QSettings::IniFormat);
-#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
-  settings.setIniCodec("UTF-8");
-#endif
-  if (!target_tag.isEmpty())
-    settings.beginGroup(target_tag);
-  QStringList keys = settings.allKeys();
-  foreach (QString key, keys) {
-    QString value = settings.value(key).value<QString>();
+  const QString path = get_real_path(p_path);
+  const QStringList keys = m_ini_cache.allKeys(path, target_tag);
+  for (const QString &key : keys) {
+    const QString value = m_ini_cache.value(path, target_tag, key).value<QString>();
     r_values << key + "=" + value;
   }
-  if (!settings.group().isEmpty())
-    settings.endGroup();
   return r_values;
 }
 
 QStringList AOApplication::read_char_sets(VPath p_path)
 {
   QStringList r_values;
-  QSettings settings(get_real_path(p_path), QSettings::IniFormat);
-#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
-  settings.setIniCodec("UTF-8");
-#endif
+  const QString path = get_real_path(p_path);
 
-  QStringList groupNames = settings.childGroups();
-
-  foreach (const QString &group_name, groupNames) {
+  const QStringList groupNames = m_ini_cache.childGroups(path);
+  for (const QString &group_name : groupNames) {
     r_values << "category=" + group_name;
-    settings.beginGroup(group_name);
-
-    QStringList keys = settings.allKeys();
-    foreach (const QString &key, keys) {
-      QString value = settings.value(key).value<QString>();
+    const QStringList keys = m_ini_cache.allKeys(path, group_name);
+    for (const QString &key : keys) {
+      const QString value =
+          m_ini_cache.value(path, group_name, key).value<QString>();
       r_values << key + "=" + value;
     }
-
-    settings.endGroup();
   }
 
   return r_values;
@@ -505,7 +497,7 @@ QString AOApplication::get_char_side(QString p_char)
   return f_result;
 }
 
-QString AOApplication::get_blips(QString p_char)
+QString AOApplication::get_blip_name(QString p_char)
 {
   QString f_result = read_char_ini(p_char, "blips", "Options");
 
@@ -515,13 +507,27 @@ QString AOApplication::get_blips(QString p_char)
       f_result = "male";
   }
 
-  if (!file_exists(get_sfx_suffix(get_sounds_path(f_result)))) {
-    if (file_exists(get_sfx_suffix(get_sounds_path("../blips/" + f_result))))
-      return "../blips/" + f_result; // Return the cool kids variant
-
-    return "sfx-blip" + f_result; // Return legacy variant
-  }
   return f_result;
+}
+
+QString AOApplication::get_blips(QString p_char)
+{
+  const QString blip_name = get_blip_name(p_char);
+
+  if (file_exists(get_sfx_suffix(
+          get_sounds_path(BlipPaths::blipsFolderRelative(blip_name)))))
+    return BlipPaths::blipsFolderRelative(blip_name); // Return the cool kids variant
+
+  return BlipPaths::legacyRelative(blip_name); // Return legacy variant
+}
+
+AssetProbeTicket AOApplication::download_blips(QString p_char)
+{
+  const QString blip_name = get_blip_name(p_char);
+  QVector<VPath> pathlist;
+  for (const QString &sound_path : BlipPaths::soundPaths(blip_name))
+    pathlist.append(VPath(sound_path));
+  return download_audio_asset(pathlist, AssetClass::Blips);
 }
 
 QString AOApplication::get_emote_property(QString p_char, QString p_emote,
@@ -682,7 +688,10 @@ QString AOApplication::get_sfx_name(QString p_char, int p_emote)
   QString f_result =
       read_char_ini(p_char, QString::number(p_emote + 1), "SoundN");
 
-  if (f_result == "")
+  // "1" is the message field's "no sound" marker. char.inis also use "0" and
+  // "-" for an emote without a sound.
+  if (f_result.isEmpty() || f_result == QLatin1String("0")
+      || f_result == QLatin1String("-"))
     return "1";
   return f_result;
 }
@@ -836,14 +845,34 @@ QString AOApplication::get_effect(QString effect, QString p_char,
   if (p_folder == "")
     p_folder = read_char_ini(p_char, "effects", "Options");
 
-  QStringList paths {
-    get_image("effects/" + effect, Options::getInstance().theme(), Options::getInstance().subTheme(), default_theme, ""),
-    get_image(effect, Options::getInstance().theme(), Options::getInstance().subTheme(), default_theme, p_folder)
-  };
+  QVector<VPath> paths = get_asset_paths("effects/" + effect,
+      Options::getInstance().theme(), Options::getInstance().subTheme(), default_theme, "");
+  paths += get_asset_paths(effect, Options::getInstance().theme(),
+      Options::getInstance().subTheme(), default_theme, p_folder);
 
-  for (const auto &p : paths)
-    if (file_exists(p))
-      return p;
+  QVector<VPath> missing_paths;
+  for (const VPath &path : paths)
+  {
+    const QString resolved = get_image_suffix(path);
+    if (file_exists(resolved))
+    {
+      return resolved;
+    }
+    missing_paths.append(path);
+  }
+
+  if (webcache()->remoteAssetsActive())
+  {
+    for (const VPath &path : missing_paths)
+    {
+      const AssetTicket ticket =
+          webcache()->requestAsset(AssetClass::Emote, path.toQString());
+      if (ticket.isAvailable())
+      {
+        break;
+      }
+    }
+  }
   return {};
 }
 
@@ -857,28 +886,33 @@ QString AOApplication::get_effect_property(QString fx_name, QString p_char,
   const auto misc_paths = get_asset_paths("effects.ini", Options::getInstance().theme(), Options::getInstance().subTheme(), default_theme, p_folder);
   QString path;
   QString f_result;
+  QVector<VPath> missing_paths;
   for (const VPath &p : paths + misc_paths) {
     path = get_real_path(p);
-    if (!path.isEmpty()) {
-      QSettings settings(path, QSettings::IniFormat);
+    if (path.isEmpty()) {
+      missing_paths.append(p);
+      continue;
+    }
+    QSettings settings(path, QSettings::IniFormat);
 #if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
-      settings.setIniCodec("UTF-8");
+    settings.setIniCodec("UTF-8");
 #endif
-      QStringList char_effects = settings.childGroups();
-      for (int i = 0; i < char_effects.size(); ++i) {
-        QString effect = settings.value(char_effects[i] + "/name").toString();
-        if (effect.toLower() == fx_name.toLower()) {
-          f_result = settings.value(char_effects[i] + "/" + p_property).toString();
-          if (!f_result.isEmpty()) {
-            // Only break the loop if we get a non-empty result, continue the search otherwise
-            break;
-          }
+    QStringList char_effects = settings.childGroups();
+    for (int i = 0; i < char_effects.size(); ++i) {
+      QString effect = settings.value(char_effects[i] + "/name").toString();
+      if (effect.toLower() == fx_name.toLower()) {
+        f_result = settings.value(char_effects[i] + "/" + p_property).toString();
+        if (!f_result.isEmpty()) {
+          break;
         }
       }
     }
   }
   if (fx_name == "realization" && p_property == "sound") {
     f_result = get_custom_realization(p_char);
+  }
+  if (f_result.isEmpty()) {
+    requestExactPaths(missing_paths);
   }
   return f_result;
 }

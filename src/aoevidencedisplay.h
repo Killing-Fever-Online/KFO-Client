@@ -28,6 +28,15 @@ private:
   InterfaceLayer *evidence_movie;
   QPushButton *evidence_icon;
   AOSfxPlayer *sfx_player;
+  QString m_download_path;
+  QSize m_icon_size;
+  QPoint m_icon_position;
+  bool m_movie_finished = false;
+  bool m_has_image = false;
+
+  void set_evidence_icon(const QString &imagePath);
+  void on_file_downloaded(const QString &relativePath);
+  void on_file_failed(const QString &relativePath);
 
 private slots:
   void show_done();

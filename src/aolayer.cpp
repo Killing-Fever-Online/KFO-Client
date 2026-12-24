@@ -3,15 +3,18 @@
 #include "aoapplication.h"
 #include "file_functions.h"
 #include "misc_functions.h"
-#include "networkmanager.h"
 #include "options.h"
+#include "webcache.h"
+
+#include <QDir>
+#include <QFileInfo>
+#include <QtConcurrent/QtConcurrentRun>
 
 static QThreadPool *thread_pool;
 
 AOLayer::AOLayer(QWidget *p_parent, AOApplication *p_ao_app) : QLabel(p_parent)
 {
   ao_app = p_ao_app;
-  net_manager = ao_app->net_manager;
 
   // used for culling images when their max_duration is exceeded
   shfx_timer = new QTimer(this);
@@ -37,10 +40,16 @@ AOLayer::AOLayer(QWidget *p_parent, AOApplication *p_ao_app) : QLabel(p_parent)
 BackgroundLayer::BackgroundLayer(QWidget *p_parent, AOApplication *p_ao_app)
     : AOLayer(p_parent, p_ao_app)
 {
+  connect(ao_app->webcache(), &WebCache::fileDownloaded, this, &BackgroundLayer::on_webcache_file_downloaded);
+  connect(ao_app->webcache(), &WebCache::downloadFailed, this, &BackgroundLayer::on_webcache_download_failed);
 }
 CharLayer::CharLayer(QWidget *p_parent, AOApplication *p_ao_app)
     : AOLayer(p_parent, p_ao_app)
 {
+  connect(ao_app->webcache(), &WebCache::fileDownloaded,
+          this, &CharLayer::on_webcache_file_downloaded);
+  connect(ao_app->webcache(), &WebCache::downloadFailed,
+          this, &CharLayer::on_webcache_download_failed);
 }
 EffectLayer::EffectLayer(QWidget *p_parent, AOApplication *p_ao_app)
     : AOLayer(p_parent, p_ao_app)
@@ -49,10 +58,16 @@ EffectLayer::EffectLayer(QWidget *p_parent, AOApplication *p_ao_app)
 SplashLayer::SplashLayer(QWidget *p_parent, AOApplication *p_ao_app)
     : AOLayer(p_parent, p_ao_app)
 {
+  connect(ao_app->webcache(), &WebCache::fileDownloaded, this, &SplashLayer::on_webcache_file_downloaded);
+  connect(ao_app->webcache(), &WebCache::downloadFailed, this, &SplashLayer::on_webcache_download_failed);
 }
 InterfaceLayer::InterfaceLayer(QWidget *p_parent, AOApplication *p_ao_app)
     : AOLayer(p_parent, p_ao_app)
 {
+  connect(ao_app->webcache(), &WebCache::fileDownloaded,
+          this, &InterfaceLayer::on_webcache_file_downloaded);
+  connect(ao_app->webcache(), &WebCache::downloadFailed,
+          this, &InterfaceLayer::on_webcache_download_failed);
 }
 StickerLayer::StickerLayer(QWidget *p_parent, AOApplication *p_ao_app)
     : AOLayer(p_parent, p_ao_app)
@@ -77,32 +92,19 @@ QString AOLayer::find_image(QStringList p_list)
   return image_path;
 }
 
-QPixmap AOLayer::get_pixmap(QImage image)
+QPixmap AOLayer::get_pixmap(const QImage &image) const
 {
-  QPixmap f_pixmap;
-  if (m_flipped)
-    f_pixmap = QPixmap::fromImage(image.mirrored(true, false));
-  else
-    f_pixmap = QPixmap::fromImage(image);
-  //    auto aspect_ratio = Qt::KeepAspectRatio;
-  if (!f_pixmap.isNull()) {
-    if (f_pixmap.height() > f_h) // We are downscaling, use anti-aliasing.
-      transform_mode = Qt::SmoothTransformation;
-    if (stretch)
-      f_pixmap = f_pixmap.scaled(f_w, f_h);
-    else
-      f_pixmap = f_pixmap.scaledToHeight(f_h, transform_mode);
-  }
-  return f_pixmap;
+  return QPixmap::fromImage(image);
 }
 
-void AOLayer::set_frame(QPixmap f_pixmap)
+void AOLayer::set_frame(const QImage &image)
 {
-  this->setPixmap(f_pixmap);
-  this->center_pixmap(f_pixmap);
+  const QPixmap pixmap = get_pixmap(image);
+  this->setPixmap(pixmap);
+  this->center_pixmap();
 }
 
-void AOLayer::center_pixmap(QPixmap f_pixmap) {
+void AOLayer::center_pixmap() {
   this->setAlignment(Qt::AlignHCenter | Qt::AlignBottom);
 
   QLabel::move(x, y);
@@ -141,10 +143,104 @@ void AOLayer::move_and_center(int ax, int ay)
   if (movie_frames.isEmpty()) // safeguard
     QLabel::move(x,y);
   else
-    center_pixmap(movie_frames[0]); // just use the first frame since dimensions are all that matter
+    center_pixmap();
 }
 
-void BackgroundLayer::load_image(QString p_filename)
+bool BackgroundLayer::ensure_positions_ini(const QString &p_position, bool p_desk,
+                                           bool present)
+{
+  const VPath ini_path = ao_app->get_background_path("positions.ini");
+
+  // Local or previously cached positions.ini is authoritative.
+  if (!ao_app->get_real_path(ini_path).isEmpty())
+  {
+    return false;
+  }
+
+  const AssetTicket ticket = ao_app->webcache()->requestExact(
+      ini_path.toQString(), FetchPriority::High);
+  if (ticket.state != AssetAvailability::Pending)
+  {
+    return false;
+  }
+
+  m_pending_metadata_path.clear();
+  m_pending.begin(p_position, p_desk, ticket.relativePath, present);
+  return true;
+}
+
+QString BackgroundLayer::resolve_image(const VPath &path) const
+{
+  QString resolved = ao_app->get_real_path(path);
+  if (resolved.isEmpty())
+  {
+    resolved = ao_app->get_image_suffix(path);
+  }
+  return resolved;
+}
+
+bool BackgroundLayer::request_position(const QString &p_position, bool p_desk,
+                                       bool present)
+{
+  if (!ao_app->webcache()->remoteAssetsActive())
+  {
+    return false;
+  }
+
+  // Fetch positions.ini first when it isn't available locally or in cache.
+  if (ensure_positions_ini(p_position, p_desk, present))
+  {
+    return true;
+  }
+
+  const QVector<VPath> pathlist = ao_app->get_pos_paths(p_position, p_desk);
+  for (const VPath &vpath : pathlist)
+  {
+    const QString relative_path = vpath.toQString();
+    if (relative_path.isEmpty())
+    {
+      continue;
+    }
+    if (!resolve_image(vpath).isEmpty())
+    {
+      return false;
+    }
+
+    const AssetTicket ticket = QFileInfo(relative_path).suffix().isEmpty()
+        ? ao_app->webcache()->requestAsset(AssetClass::Background, relative_path,
+                                           FetchPriority::High)
+        : ao_app->webcache()->requestExact(relative_path, FetchPriority::High);
+    if (ticket.state == AssetAvailability::Pending)
+    {
+      m_pending_metadata_path.clear();
+      m_pending.begin(p_position, p_desk, ticket.relativePath, present);
+      return true;
+    }
+    if (ticket.state == AssetAvailability::Cached)
+    {
+      return false;
+    }
+  }
+  return false;
+}
+
+bool BackgroundLayer::download_image(QString p_position, bool p_desk)
+{
+  return request_position(p_position, p_desk, true);
+}
+
+bool BackgroundLayer::prefetch_image(const QString &p_position, bool p_desk)
+{
+  if (request_position(p_position, p_desk, false))
+  {
+    return true;
+  }
+  // The image is cached; keep the message back until the animation metadata
+  // requested with it is local too so the first playback already reads it.
+  return !m_pending_metadata_path.isEmpty();
+}
+
+void BackgroundLayer::load_image(QString p_position, bool p_desk)
 {
   play_once = false;
   cull_image = false;
@@ -153,15 +249,189 @@ void BackgroundLayer::load_image(QString p_filename)
       ao_app->get_scaling(ao_app->read_design_ini("scaling", design_path));
   stretch = ao_app->read_design_ini("stretch", design_path).startsWith("true");
 #ifdef DEBUG_MOVIE
-  qDebug() << "[BackgroundLayer] BG loaded: " << p_filename;
+  qDebug() << "[BackgroundLayer] BG loaded: " << p_position
+           << " desk:" << p_desk;
 #endif
-  if (p_filename == last_path) {
+
+  QString resolved;
+  for (const VPath &path : ao_app->get_pos_paths(p_position, p_desk))
+  {
+    resolved = resolve_image(path);
+    if (!resolved.isEmpty())
+    {
+      break;
+    }
+  }
+
+  if (resolved.isEmpty())
+  {
+    if (download_image(p_position, p_desk))
+    {
+      // Keep the current image while the download runs.
+      return;
+    }
+
+    for (const VPath &path : ao_app->get_pos_paths(p_position, p_desk))
+    {
+      resolved = resolve_image(path);
+      if (!resolved.isEmpty())
+      {
+        break;
+      }
+    }
+  }
+
+  if (resolved == last_path) {
     // Don't restart background if background is unchanged
     return;
   }
 
-  start_playback(p_filename);
+  start_playback(resolved);
   play();
+}
+
+void BackgroundLayer::on_webcache_file_downloaded(const QString &relativePath)
+{
+  if (consume_animation_metadata(relativePath))
+  {
+    reload_if_presenting();
+    return;
+  }
+
+  const QString design_path = QDir::cleanPath(
+      ao_app->get_background_path("design.ini").toQString()).toLower();
+  if (relativePath == design_path)
+  {
+    reload_if_presenting();
+    return;
+  }
+
+  if (!m_pending.finish(relativePath))
+  {
+    return;
+  }
+  request_animation_metadata(relativePath);
+  // A warm-up download only fills the cache; load_image() at message time
+  // performs the visible swap.
+  if (m_pending.isPresenting())
+  {
+    const BackgroundPending::Request request = m_pending.request();
+    load_image(request.position, request.desk);
+  }
+}
+
+void BackgroundLayer::on_webcache_download_failed(const QString &relativePath)
+{
+  if (consume_animation_metadata(relativePath))
+  {
+    m_pending.clearPresentation();
+    return;
+  }
+  if (!m_pending.finish(relativePath))
+  {
+    return;
+  }
+  if (m_pending.isPresenting())
+  {
+    const BackgroundPending::Request request = m_pending.request();
+    load_image(request.position, request.desk);
+  }
+}
+
+void BackgroundLayer::reload_if_presenting()
+{
+  if (!m_pending.isPresenting() || m_pending.request().position.isEmpty())
+  {
+    return;
+  }
+  const BackgroundPending::Request request = m_pending.request();
+  m_pending.clearPresentation();
+  last_path.clear();
+  load_image(request.position, request.desk);
+}
+
+AssetTicket CharLayer::request_sprite(const QString &p_filename,
+                                      const QString &p_charname,
+                                      bool p_is_preanim,
+                                      FetchPriority priority)
+{
+  QString test_path = p_filename;
+  // replace prefixes
+  const QString prefix = p_filename.left(3);
+  if (prefix == "(a)" || prefix == "(b)" || prefix == "(c)")
+    test_path = test_path.mid(3, -1);
+  if (test_path == "-")
+    test_path = "";
+  if (test_path.isEmpty())
+    return {};
+  if (!ao_app->webcache()->remoteAssetsActive()) {
+    return {};
+  }
+
+  const QVector<VPath> pathlist =
+      ao_app->get_emote_paths(p_filename, p_charname, p_is_preanim);
+  // Any spelling that already resolves locally satisfies the animation.
+  for (int i = 0; i < 4 && i < pathlist.size(); ++i) {
+    const VPath &path = pathlist[i];
+    if (!path.toQString().isEmpty() && !ao_app->get_image_suffix(path).isEmpty())
+      return {};
+  }
+  for (int i = 0; i < 4 && i < pathlist.size(); ++i) {
+    const VPath &path = pathlist[i];
+    if (path.toQString().isEmpty())
+      continue;
+    const AssetTicket ticket = ao_app->webcache()->requestAsset(
+        AssetClass::Emote, path.toQString(), priority);
+    if (ticket.state == AssetAvailability::Pending)
+      return ticket;
+    if (ticket.state == AssetAvailability::Cached)
+      return {};
+  }
+  return {};
+}
+
+bool CharLayer::download_image(QString p_filename, QString p_charname, bool p_is_preanim,
+                               bool p_reload_on_finish)
+{
+  const AssetTicket ticket =
+      request_sprite(p_filename, p_charname, p_is_preanim, FetchPriority::High);
+  if (ticket.state != AssetAvailability::Pending)
+    return false;
+
+  m_request_filename = p_filename;
+  m_request_char = p_charname;
+  m_request_preanim = p_is_preanim;
+  m_reload_on_finish = p_reload_on_finish;
+  // A warmed sprite is now owned by this playback request.
+  m_prefetched_paths.remove(ticket.relativePath);
+  // A prefetch may request several animations for the same message back to
+  // back; keep all of them in flight instead of cancelling earlier ones.
+  if (m_pending_paths.contains(ticket.relativePath)) {
+    ao_app->webcache()->release(ticket);
+  }
+  else {
+    m_pending_paths.insert(ticket.relativePath);
+  }
+  return true;
+}
+
+bool CharLayer::prefetch_image(const QString &p_filename,
+                               const QString &p_charname, bool p_is_preanim,
+                               FetchPriority priority)
+{
+  const AssetTicket ticket =
+      request_sprite(p_filename, p_charname, p_is_preanim, priority);
+  if (ticket.state != AssetAvailability::Pending)
+    return false;
+
+  if (m_prefetched_paths.contains(ticket.relativePath)
+      || m_pending_paths.contains(ticket.relativePath)) {
+    ao_app->webcache()->release(ticket);
+  }
+  else {
+    m_prefetched_paths.insert(ticket.relativePath);
+  }
+  return true;
 }
 
 void CharLayer::load_image(QString p_filename, QString p_charname,
@@ -213,32 +483,173 @@ void CharLayer::load_image(QString p_filename, QString p_charname,
            << current_emote << " from character: " << p_charname
            << " continuous: " << continuous;
 #endif
-  QVector<VPath> pathlist { // cursed character path resolution vector
-      ao_app->get_character_path(
-          p_charname, prefix + current_emote), // Default path
-      ao_app->get_character_path(
-          p_charname,
-          prefix + "/" + current_emote), // Path check if it's categorized
-                                          // into a folder
-      ao_app->get_character_path(
-          p_charname,
-          current_emote), // Just use the non-prefixed image, animated or not
-      VPath(current_emote), // The path by itself after the above fail
-      Options::getInstance().assetStreaming() ? VPath(ao_app->asset_url + "characters/" + p_charname + "/" + current_emote) : VPath(), // Streamed assets path
-      ao_app->get_theme_path("placeholder"), // Theme placeholder path
-      ao_app->get_theme_path(
-          "placeholder", ao_app->default_theme)}; // Default theme placeholder path
-  start_playback(ao_app->get_image_path(pathlist));
+  QVector<VPath> pathlist = ao_app->get_emote_paths(p_filename, p_charname, p_is_preanim);
+  QString resolved = ao_app->get_image_path(pathlist);
+  if ((resolved.isEmpty() || resolved.contains("/placeholder"))
+      && download_image(p_filename, p_charname, p_is_preanim, true))
+  {
+    preanim_timer->stop();
+    ticker->stop();
+    return;
+  }
+  if (resolved.isEmpty() || resolved.contains("/placeholder")) {
+    // The asset may have become cached between the two resolutions.
+    resolved = ao_app->get_image_path(pathlist);
+  }
+
+  start_playback(resolved);
   play();
+}
+
+void CharLayer::on_webcache_file_downloaded(const QString &relativePath)
+{
+  const bool was_prefetch = m_prefetched_paths.remove(relativePath);
+  const bool was_request = m_pending_paths.remove(relativePath);
+  if (!was_prefetch && !was_request)
+  {
+    return;
+  }
+  if (relativePath.endsWith(".ini"))
+  {
+    last_path.clear();
+  }
+  else
+  {
+    const AssetTicket metadata = ao_app->webcache()->requestExact(
+        relativePath + ".ini", FetchPriority::Low);
+    if (metadata.state == AssetAvailability::Pending)
+    {
+      if (was_request)
+        m_pending_paths.insert(metadata.relativePath);
+      else
+        m_prefetched_paths.insert(metadata.relativePath);
+    }
+  }
+  if (was_request && m_reload_on_finish)
+  {
+    load_image(m_request_filename, m_request_char, duration, m_request_preanim);
+  }
+}
+
+void CharLayer::on_webcache_download_failed(const QString &relativePath)
+{
+  m_prefetched_paths.remove(relativePath);
+  if (!m_pending_paths.remove(relativePath))
+  {
+    return;
+  }
+  if (relativePath.endsWith(".ini"))
+  {
+    return;
+  }
+  if (m_reload_on_finish)
+  {
+    load_image(m_request_filename, m_request_char, duration, m_request_preanim);
+  }
+}
+
+bool SplashLayer::download_image(QString p_filename, QString p_charname,
+                                 QString p_miscname, bool p_reload_on_finish)
+{
+  m_pending_path.clear();
+  m_pending_filename = p_filename;
+  m_pending_charname = p_charname;
+  m_pending_miscname = p_miscname;
+  m_reload_on_finish = p_reload_on_finish;
+
+  if (!ao_app->webcache()->remoteAssetsActive())
+  {
+    return false;
+  }
+
+  const QVector<VPath> pathlist = ao_app->get_asset_paths(p_filename,
+      Options::getInstance().theme(), Options::getInstance().subTheme(),
+      ao_app->default_theme, p_miscname, p_charname, "placeholder");
+  for (const VPath &path : pathlist)
+  {
+    if (path.toQString().contains("placeholder"))
+    {
+      continue;
+    }
+    if (!ao_app->get_image_suffix(path).isEmpty())
+    {
+      return false;
+    }
+
+    const AssetTicket ticket = ao_app->webcache()->requestAsset(
+        AssetClass::Emote, path.toQString(), FetchPriority::High);
+    if (ticket.state == AssetAvailability::Pending)
+    {
+      m_pending_metadata_path.clear();
+      m_pending_path = ticket.relativePath;
+      return true;
+    }
+    if (ticket.state == AssetAvailability::Cached)
+    {
+      return false;
+    }
+  }
+
+  return false;
 }
 
 void SplashLayer::load_image(QString p_filename, QString p_charname,
                                    QString p_miscname)
 {
   transform_mode = ao_app->get_misc_scaling(p_miscname);
+
+  if (download_image(p_filename, p_charname, p_miscname))
+  {
+    return;
+  }
+
   QString final_image = ao_app->get_image(p_filename, Options::getInstance().theme(), Options::getInstance().subTheme(), ao_app->default_theme, p_miscname, p_charname, "placeholder");
   start_playback(final_image);
   play();
+}
+
+void SplashLayer::on_webcache_file_downloaded(const QString &relativePath)
+{
+  if (consume_animation_metadata(relativePath))
+  {
+    if (m_reload_on_finish)
+    {
+      last_path.clear();
+      load_image(m_pending_filename, m_pending_charname, m_pending_miscname);
+    }
+    return;
+  }
+  if (relativePath != m_pending_path || m_pending_path.isEmpty())
+  {
+    return;
+  }
+  m_pending_path.clear();
+  request_animation_metadata(relativePath);
+  if (!m_reload_on_finish)
+  {
+    return;
+  }
+  load_image(m_pending_filename, m_pending_charname, m_pending_miscname);
+}
+
+void SplashLayer::on_webcache_download_failed(const QString &relativePath)
+{
+  if (consume_animation_metadata(relativePath))
+  {
+    return;
+  }
+  if (relativePath != m_pending_path || m_pending_path.isEmpty())
+  {
+    return;
+  }
+  m_pending_path.clear();
+  const bool retrying = download_image(m_pending_filename, m_pending_charname,
+                                       m_pending_miscname, m_reload_on_finish);
+  if (!retrying && m_reload_on_finish)
+  {
+    // Every candidate failed; fall back to whatever get_image() resolves to.
+    load_image(m_pending_filename, m_pending_charname, m_pending_miscname);
+  }
 }
 
 void EffectLayer::load_image(QString p_filename, bool p_looping)
@@ -259,9 +670,56 @@ void InterfaceLayer::load_image(QString p_filename, QString p_miscname)
 {
   last_path = "";
   stretch = true;
+  m_pending_path.clear();
+  m_pending_filename = p_filename;
+  m_pending_miscname = p_miscname;
+
   QString final_image = ao_app->get_image(p_filename, Options::getInstance().theme(), Options::getInstance().subTheme(), ao_app->default_theme, p_miscname);
+  if (final_image.isEmpty() && ao_app->webcache()->remoteAssetsActive())
+  {
+    const QVector<VPath> pathlist = ao_app->get_asset_paths(p_filename,
+        Options::getInstance().theme(), Options::getInstance().subTheme(),
+        ao_app->default_theme, p_miscname);
+    for (const VPath &path : pathlist)
+    {
+      const AssetTicket ticket =
+          ao_app->webcache()->requestAsset(AssetClass::Emote, path.toQString());
+      if (ticket.state == AssetAvailability::Pending)
+      {
+        m_pending_path = ticket.relativePath;
+        return;
+      }
+      if (ticket.state == AssetAvailability::Cached)
+      {
+        final_image = ao_app->get_image(p_filename, Options::getInstance().theme(),
+            Options::getInstance().subTheme(), ao_app->default_theme, p_miscname);
+        break;
+      }
+    }
+  }
+
   start_playback(final_image);
   play();
+}
+
+void InterfaceLayer::on_webcache_file_downloaded(const QString &relativePath)
+{
+  if (m_pending_path.isEmpty() || relativePath != m_pending_path)
+  {
+    return;
+  }
+  m_pending_path.clear();
+  load_image(m_pending_filename, m_pending_miscname);
+}
+
+void InterfaceLayer::on_webcache_download_failed(const QString &relativePath)
+{
+  if (m_pending_path.isEmpty() || relativePath != m_pending_path)
+  {
+    return;
+  }
+  m_pending_path.clear();
+  load_image(m_pending_filename, m_pending_miscname);
 }
 
 void StickerLayer::load_image(QString p_charname)
@@ -270,7 +728,11 @@ void StickerLayer::load_image(QString p_charname)
   if (Options::getInstance().customChatboxEnabled())
     p_miscname = ao_app->get_chat(p_charname);
   transform_mode = ao_app->get_misc_scaling(p_miscname);
-  QString final_image = ao_app->get_image("sticker/" + p_charname, Options::getInstance().theme(), Options::getInstance().subTheme(), ao_app->default_theme, p_miscname);
+  // Stickers are local theme art: nothing is fetched for them with asset
+  // streaming, and a theme without a sticker is not worth a warning.
+  const QString final_image = ao_app->get_image_path(ao_app->get_asset_paths(
+      "sticker/" + p_charname, Options::getInstance().theme(),
+      Options::getInstance().subTheme(), ao_app->default_theme, p_miscname));
   start_playback(final_image);
   play();
 }
@@ -278,48 +740,70 @@ void StickerLayer::load_image(QString p_charname)
 void CharLayer::start_playback(QString p_image)
 {
   movie_effects.clear();
+  // Frames are decoded on a worker thread; drop the previous animation's last
+  // frame so it cannot stay on screen while the new one is being loaded.
+  if (!p_image.isEmpty() && !continuous
+      && !(last_path == p_image && !force_continuous))
+    this->clear();
   AOLayer::start_playback(p_image);
+  play();
+}
+
+void CharLayer::on_animation_ready()
+{
   if (network_strings.size() > 0) // our FX overwritten by networked ones
     load_network_effects();
   else // Use default ini FX
     load_effects();
-  play();
+}
+
+void AOLayer::request_animation_metadata(const QString &relativePath)
+{
+  m_pending_metadata_path.clear();
+  if (!relativePath.endsWith(".ini"))
+  {
+    const AssetTicket ticket = ao_app->webcache()->requestExact(
+        relativePath + ".ini", FetchPriority::Low);
+    m_pending_metadata_path =
+        ticket.state == AssetAvailability::Pending ? ticket.relativePath : QString();
+  }
+}
+
+bool AOLayer::consume_animation_metadata(const QString &relativePath)
+{
+  if (m_pending_metadata_path.isEmpty()
+      || m_pending_metadata_path != relativePath)
+  {
+    return false;
+  }
+  m_pending_metadata_path.clear();
+  return true;
 }
 
 void AOLayer::start_playback(QString p_image)
 {
-  if (p_image == "") {// image wasn't found by the path resolution function
+  if (p_image == "") {
     this->kill();
     return;
   }
-  
-  if (p_image.startsWith("http") && Options::getInstance().assetStreaming()) {
-    disconnect(net_manager, &NetworkManager::imageLoaded, this, &AOLayer::onImageLoaded);
-    // qDebug() << "Loading... " << p_image;
-    ao_app->net_manager->start_image_streaming(p_image, ".png");
-    // qDebug() << "Started image streaming: " << p_image;
-    connect(net_manager, &NetworkManager::imageLoaded, this, &AOLayer::onImageLoaded);
-    p_image = ao_app->get_real_path(ao_app->get_misc_path("default", "loading"));
-  }
 
-  if (frame_loader.isRunning())
-    exit_loop = true; // tell the loader to stop, we have a new image to load
-
-  QMutexLocker locker(&mutex);
   this->show();
-
+  m_show_when_ready = true;
   if (!Options::getInstance().continuousPlaybackEnabled()) {
     continuous = false;
     force_continuous = true;
   }
 
-  if (((last_path == p_image) && (!force_continuous)) || p_image.isEmpty())
+  if ((last_path == p_image && !force_continuous) || p_image.isEmpty()) {
     return;
+  }
 
 #ifdef DEBUG_MOVIE
   actual_time.restart();
 #endif
-  this->clear();
+  ++m_playback_generation;
+  m_loading = true;
+  m_play_when_ready = false;
   this->freeze();
   movie_frames.clear();
   movie_delays.clear();
@@ -332,63 +816,103 @@ void AOLayer::start_playback(QString p_image)
   if (stretch_override != "")
     stretch = stretch_override.startsWith("true");
 
-#ifdef DEBUG_MOVIE
-  qDebug() << "[AOLayer::start_playback] Stretch:" << stretch << "Filename:" << p_image;
-#endif
-  m_reader.setFileName(p_image);
-  if (!m_reader.canRead()) {
-#ifdef DEBUG_MOVIE
-    qDebug() << "[AOLayer::start_playback] Warning! Can't read image:" << p_image;
-#endif
-      this->kill();
-      return;
+  m_load_continuous = continuous;
+  m_load_frame = frame;
+  last_path = p_image;
+
+  SpriteAnimationRequest request;
+  request.filePath = p_image;
+  request.width = f_w;
+  request.height = f_h;
+  request.stretch = stretch;
+  request.flipped = m_flipped;
+  request.transformationMode = transform_mode;
+
+  auto *watcher = new QFutureWatcher<SpriteAnimation>(this);
+  m_frame_watcher = watcher;
+  const quint64 generation = m_playback_generation;
+  connect(watcher, &QFutureWatcher<SpriteAnimation>::finished, this,
+          [this, watcher, generation] {
+            finish_frame_load(watcher, generation);
+          });
+  watcher->setFuture(QtConcurrent::run(thread_pool, &loadSpriteAnimation, request));
+}
+
+void AOLayer::finish_frame_load(QFutureWatcher<SpriteAnimation> *watcher,
+                                quint64 generation)
+{
+  if (generation != m_playback_generation || watcher != m_frame_watcher) {
+    watcher->deleteLater();
+    return;
   }
+
+  m_frame_watcher = nullptr;
+  m_loading = false;
+  const SpriteAnimation animation = watcher->result();
+  watcher->deleteLater();
+  if (!animation.isValid()) {
+    qWarning() << "AOLayer: Unable to load" << last_path
+               << animation.errorString;
+    kill();
+    return;
+  }
+
+  movie_frames = animation.frames;
+  movie_delays = animation.delays;
   last_max_frames = max_frames;
-  max_frames = m_reader.imageCount();
-  // 0 frames means non-animated image. This changed since qt5 for webp's.
-  // manually set it to 1 so nothing breaks.
-  if (max_frames == 0)
-    max_frames = 1;
-  if (m_reader.loopCount() == 0 && max_frames > 1)
+  max_frames = movie_frames.size();
+  if (animation.loopCount == 0 && max_frames > 1) {
     play_once = true;
-  if (!continuous
-          || ((continuous) && (max_frames != last_max_frames))
-          || max_frames == 0
-          || frame >= max_frames) {
+  }
+
+  continuous = m_load_continuous;
+  if (!continuous || max_frames != last_max_frames || m_load_frame < 0
+      || m_load_frame >= max_frames) {
     frame = 0;
     continuous = false;
   }
-  #if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
-  frame_loader = QtConcurrent::run(thread_pool, this, &AOLayer::populate_vectors);
-  #else
-  frame_loader = QtConcurrent::run(thread_pool, &AOLayer::populate_vectors, this);
-  #endif
-#ifdef DEBUG_MOVIE
-  qDebug() << "[AOLayer::start_playback] loading frames:" << frame << "/" << max_frames;
-#endif
-  last_path = p_image;
-  while (movie_frames.size() <= frame) // if we haven't loaded the frame we need yet
-    frameAdded.wait(&mutex); // wait for the frame loader to add another frame, then check again
-  this->set_frame(movie_frames[frame]);
-
-  if (max_frames <= 1) {
-    duration = static_duration;
-#ifdef DEBUG_MOVIE
-    qDebug() << "[AOLayer::start_playback] max_frames is <= 1, using static duration";
-#endif
+  else {
+    frame = m_load_frame;
   }
-  if (duration > 0 && cull_image == true)
-    shfx_timer->start(duration);
-#ifdef DEBUG_MOVIE
-  qDebug() << "[AOLayer::start_playback] Max frames:" << max_frames << "Setting image to " << p_image
-           << "Time taken to process image:" << actual_time.elapsed();
 
+  on_animation_ready();
+  if (m_show_when_ready) {
+    this->show();
+    set_frame(movie_frames.at(frame));
+    if (max_frames <= 1) {
+      duration = static_duration;
+    }
+    if (duration > 0 && cull_image) {
+      shfx_timer->start(duration);
+    }
+  }
+
+  if (m_play_when_ready && m_show_when_ready) {
+    m_play_when_ready = false;
+    play();
+  }
+  else if (!m_show_when_ready) {
+    m_play_when_ready = false;
+  }
+
+#ifdef DEBUG_MOVIE
+  qDebug() << "[AOLayer::start_playback] Max frames:" << max_frames
+           << "Setting image to" << last_path
+           << "Time taken to process image:" << actual_time.elapsed();
   actual_time.restart();
 #endif
 }
 
+void AOLayer::on_animation_ready()
+{
+}
+
 void CharLayer::play()
 {
+  if (isLoading()) {
+    AOLayer::play();
+    return;
+  }
   if (max_frames <= 1) {
     if (play_once) {
       preanim_timer->start(qMax(0, duration));
@@ -401,6 +925,10 @@ void CharLayer::play()
 
 void AOLayer::play()
 {
+  if (m_loading) {
+    m_play_when_ready = true;
+    return;
+  }
   if (max_frames <= 1) {
     if (play_once) {
       if (duration > 0)
@@ -412,8 +940,9 @@ void AOLayer::play()
       this->freeze();
   }
   else {
-    while (movie_delays.size() <= frame) {
-        frameAdded.wait(&mutex);
+    if (frame < 0 || frame >= movie_delays.size()) {
+      freeze();
+      return;
     }
     ticker->start(this->get_frame_delay(movie_delays[frame]));
   }
@@ -506,8 +1035,8 @@ void CharLayer::load_network_effects()
 
 void CharLayer::play_frame_effect(int p_frame)
 {
-  if (p_frame >= movie_effects.size()) {
-    qWarning() << "Attempted to play a frame effect bigger than the size of movie_effects";
+  if (p_frame < 0 || p_frame >= movie_effects.size()) {
+    qWarning() << "Attempted to play a frame effect outside movie_effects";
     return;
   }
   if (p_frame < max_frames) {
@@ -541,6 +1070,8 @@ void AOLayer::stop()
 {
   // for all intents and purposes, stopping is the same as hiding. at no point
   // do we want a frozen gif to display
+  m_play_when_ready = false;
+  m_show_when_ready = false;
   this->freeze();
   this->hide();
   shfx_timer->stop();
@@ -556,6 +1087,9 @@ void AOLayer::freeze()
 void AOLayer::kill()
 {
   // used for when we want to ensure a file is loaded anew
+  ++m_playback_generation;
+  m_loading = false;
+  m_frame_watcher = nullptr;
   this->stop();
   this->clear();
   movie_frames.clear();
@@ -568,11 +1102,18 @@ void AOLayer::kill()
 void CharLayer::movie_ticker()
 {
   AOLayer::movie_ticker();
-  play_frame_effect(frame);
+  if (frame >= 0 && frame < movie_effects.size()) {
+    play_frame_effect(frame);
+  }
 }
 
 void AOLayer::movie_ticker()
 {
+  if (max_frames <= 0 || movie_frames.isEmpty()) {
+    freeze();
+    return;
+  }
+
   ++frame;
   if (frame >= max_frames) {
     if (play_once) {
@@ -586,51 +1127,17 @@ void AOLayer::movie_ticker()
     else
       frame = 0;
   }
-  {
-    QMutexLocker locker(&mutex);
-    while (frame >= movie_frames.size() && frame < max_frames) // oops! our frame isn't ready yet
-      frameAdded.wait(&mutex); // wait for a new frame to be added, then check again
+  if (frame >= movie_frames.size() || frame >= movie_delays.size()) {
+    freeze();
+    return;
   }
 #ifdef DEBUG_MOVIE
   qDebug() << "[AOLayer::movie_ticker] Frame:" << frame << "Delay:" << movie_delays[frame]
            << "Actual time taken from last frame:" << actual_time.restart()
-           << "Animation name:" << m_reader.fileName();
+           << "Animation name:" << last_path;
 #endif
-  this->set_frame(movie_frames[frame]);
-  ticker->setInterval(this->get_frame_delay(movie_delays[frame]));
-}
-
-void AOLayer::populate_vectors() {
-  if (max_frames == 0)
-  {
-#ifdef DEBUG_MOVIE
-    qDebug() << "[AOLayer::populate_vectors] WARNING: 0 frame animation passed. Exiting loop";
-#endif
-    return;
-  }
-#ifdef DEBUG_MOVIE
-  qDebug() << "[AOLayer::populate_vectors] Started thread";
-#endif
-  while (!exit_loop && movie_frames.size() < max_frames) {
-    load_next_frame();
-#ifdef DEBUG_MOVIE
-    qDebug() << "[AOLayer::populate_vectors] Loaded frame" << movie_frames.size();
-#endif
-  }
-#ifdef DEBUG_MOVIE
-  if (exit_loop)
-    qDebug() << "[AOLayer::populate_vectors] Exit requested";
-#endif
-  exit_loop = false;
-}
-
-void AOLayer::load_next_frame() {
-  {
-    QMutexLocker locker(&mutex);
-    movie_frames.append(this->get_pixmap(m_reader.read()));
-    movie_delays.append(m_reader.nextImageDelay());
-  }
-  frameAdded.wakeAll();
+  this->set_frame(movie_frames.at(frame));
+  ticker->setInterval(this->get_frame_delay(movie_delays.at(frame)));
 }
 
 void CharLayer::preanim_done()
@@ -659,28 +1166,9 @@ void AOLayer::shfx_timer_done()
 }
 
 void AOLayer::invert() {
-  const QPixmap pixmap = this->pixmap();
-  QImage *image = new QImage(pixmap.toImage());
-  image->invertPixels(QImage::InvertRgb);
-  this->setPixmap(QPixmap::fromImage(*image));
-}
-
-void AOLayer::onImageLoaded(const QImage& image) {
-  disconnect(net_manager, &NetworkManager::imageLoaded, this, &AOLayer::onImageLoaded);
-  // qDebug() << "...";
-  QPixmap pixmap = get_pixmap(ao_app->net_manager->streamed_image);
-  
-  if (frame_loader.isRunning())
-    exit_loop = true;
-  this->show();
-  this->clear();
-  this->freeze();
-  movie_frames.clear();
-  movie_delays.clear();
-  this->set_frame(pixmap);
-  //this->set_frame(get_pixmap(ao_app->net_manager->streamed_image));
-  // this->set_frame(ao_app->net_manager->streamed_pixmap);
-  // qDebug() << "Started streaming playback.";
+  QImage image = this->pixmap().toImage();
+  image.invertPixels(QImage::InvertRgb);
+  this->setPixmap(QPixmap::fromImage(image));
 }
 
 void AOLayer::fade(bool in, int duration)

@@ -2,6 +2,7 @@
 #define AOEMOTEBUTTON_H
 
 #include "aoapplication.h"
+#include "webcache.h"
 #include <QPainter>
 #include <QDebug>
 #include <QPushButton>
@@ -22,12 +23,20 @@ public:
   void set_id(int p_id) { m_id = p_id; }
   int get_id() { return m_id; }
 
+  QString emote_comment;
+
 private:
   QWidget *parent;
   AOApplication *ao_app;
   QLabel *ui_selected = nullptr;
 
   int m_id = 0;
+
+  AssetTicket m_download;
+  QString m_char;
+  int m_emote = 0;
+  bool m_on = false;
+  void set_webpath(const QString &relativePath);
 signals:
   void emote_clicked(int p_id);
 

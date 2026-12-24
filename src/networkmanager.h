@@ -27,9 +27,6 @@ private:
   AOApplication *ao_app;
   QNetworkAccessManager *http;
 
-  QNetworkAccessManager *stream;
-  QNetworkAccessManager *download;
-
 
   union {
     QWebSocket *ws;
@@ -92,18 +89,9 @@ public:
   void set_character_id(int p_id) { character_id = p_id; }
   qint64 last_ping_latency() const { return last_latency_ms; }
 
-  ////// Streaming variables //////
-  QImage streamed_image;
-  QPixmap streamed_pixmap;
-  QString streamed_path;
-  QString streamed_charname;
-  bool streaming_successful = false;
-  ////////////////////////////////
-
 signals:
   void server_connected(bool state);
   void server_ready();
-  void imageLoaded(const QImage& image);
   // A connection that was considered established has been lost. Emitted at
   // most once per connection.
   void connectionLost(const QString &reason);
@@ -119,13 +107,8 @@ public slots:
 
   void request_document(MSDocumentType document_type,
                         const std::function<void(QString)> &cb);
-  void start_image_streaming(QString path, QString prefix);
-  void download_folder(const QStringList& paths);
-
   void send_heartbeat();
 private slots:
-  void image_reply_finished(QNetworkReply *reply);
-  void save_folder(const QByteArray& folderData, const QString& pathUrl, const QString& localFolderPath_r);
   void send_liveness_probe();
   void on_liveness_deadline();
   void on_check_received();

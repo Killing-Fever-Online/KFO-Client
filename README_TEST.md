@@ -1,17 +1,15 @@
-Running tests requires Catch2 and cmake
-
 # Running Tests
+
+Tests use Qt 6 Test and CTest. Configure the test directory directly to build them without the application's multimedia dependencies:
+
 ```sh
-mkdir cbuild && cd cbuild
-cmake ..
-make test
-
-# usage: run all tests
-./test/test
-
-# usage: Optionally specify tests and success verbosity
-./test/test [bass] --success
+cmake -S tests -B build/tests -DCMAKE_PREFIX_PATH=/path/to/Qt/6.5.3/mingw_64
+cmake --build build/tests
+ctest --test-dir build/tests --output-on-failure
 ```
 
+The top-level build also includes the tests when `BUILD_TESTING` is enabled.
+
 # Writing Tests
-`[noci]` tag is used to disable a test on Github actions
+
+Add Qt Test cases beside the component they cover in `tests/`, register the target in `tests/CMakeLists.txt`, and include negative cases for invalid input and regressions.

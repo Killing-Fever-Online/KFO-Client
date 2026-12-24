@@ -25,6 +25,7 @@
 #include "file_functions.h"
 #include "hardware_functions.h"
 #include "lobby.h"
+#include "pendingcharselection.h"
 #include "scrolltext.h"
 #include "eventfilters.h"
 #include "aoemotepreview.h"
@@ -81,6 +82,7 @@
 #include <stack>
 
 class AOApplication;
+class AOEvidencePicker;
 
 class Courtroom : public QMainWindow {
   Q_OBJECT
@@ -91,18 +93,19 @@ public:
 
   void append_char(char_type p_char) { char_list.append(p_char); }
   void append_evidence(evi_type p_evi) { evidence_list.append(p_evi); }
-  void append_music(QString f_music) { music_list.append(f_music); }
-  void append_area(QString f_area) { area_list.append(f_area); }
+  void append_music(QString f_music) { music_list.append(f_music); m_music_list_dirty = true; }
+  void append_area(QString f_area) { area_list.append(f_area); m_area_list_dirty = true; }
   void clear_chars() { char_list.clear(); }
   void clear_mute() { ui_mute_list->clear(); }
-  void clear_music() { music_list.clear(); }
-  void clear_areas() { area_list.clear(); }
+  void clear_music() { music_list.clear(); m_music_list_dirty = true; }
+  void clear_areas() { area_list.clear(); m_area_list_dirty = true; }
 
   void fix_last_area()
   {
     if (area_list.size() > 0) {
       QString malplaced = area_list.last();
       area_list.removeLast();
+      m_area_list_dirty = true;
       append_music(malplaced);
     }
   }
@@ -185,6 +188,15 @@ public:
   // sets the current background to argument. also does some checks to see if
   // it's a legacy bg
   void set_background(QString p_background, bool display = false);
+  // True when an image for stem (e.g. "defenseempty") exists locally or is
+  // named by the current background's remote directory listing.
+  bool background_image_exists(const QString &p_stem) const;
+  // Requests the current background's folder listing from the remote asset
+  // server once per background so its positions are known before their images
+  // are downloaded.
+  void request_background_listing();
+  void on_background_listing_downloaded(const QString &relativePath,
+                                        const QStringList &files);
 
   // sets the local character pos/side to use.
   void set_side(QString p_side);
@@ -290,6 +302,10 @@ public:
   // Returns true if this message has an objection, otherwise returns false. The result decides when to call handle_ic_message()
   bool handle_objection();
 
+  // Resolves the bubble filename and sound name for the given objection
+  // modifier (e.g. "1", "2", "4&custom.png"). Empty strings mean no objection.
+  void get_objection_assets(const QString &p_objection_mod, QString &p_filename, QString &p_sfx);
+
   // Display the evidence image box when presenting evidence in IC
   void display_evidence_image();
 
@@ -341,7 +357,8 @@ public:
   // filesystem) takes in a list where the first element is the song name and
   // the second is the char id of who played it
   void handle_song(QStringList *p_contents);
-
+  void play_song(QString f_song, int n_char, QString showname_override,
+                 bool looping, int channel, int effect_flags);
   void play_preanim(bool immediate);
 
   // plays the witness testimony or cross examination animation based on
@@ -487,6 +504,8 @@ private:
   QVector<evi_type> evidence_list;
   QVector<QString> music_list;
   QVector<QString> area_list;
+  bool m_music_list_dirty = true;
+  bool m_area_list_dirty = true;
 
   QVector<int> arup_players;
   QVector<QString> arup_statuses;
@@ -497,6 +516,9 @@ private:
   QString last_ic_message = "";
 
   QQueue<QStringList> chatmessage_queue;
+
+  // Pending chatmessage that is waiting on its downloads to finish
+  QStringList pending_chatmessage;
   bool m_interruptNextChatmessage = false;
 
   // determines how fast messages tick onto screen
@@ -624,6 +646,9 @@ private:
     QString filename;
   };
   QList<CustomObjection> custom_objections_list;
+  QString m_custom_directory_char;
+  QStringList m_remote_custom_objections;
+  bool m_custom_directory_requested = false;
   int realization_state = 0;
   int screenshake_state = 0;
   int text_color = 0;
@@ -727,6 +752,10 @@ private:
   QString selected_side = "";
 
   QString current_background = "default";
+  // Background whose remote folder listing was requested, and the file names
+  // that listing returned for it.
+  QString m_background_listing_requested;
+  QStringList m_background_listing_files;
   std::array<QString, DemoSnapshot::musicChannelCount> m_demo_music_tracks;
   QString current_side = "";
   QString current_desk = "";
@@ -755,6 +784,23 @@ private:
   QAction* action_disable_url_sharing;
 
   AOMusicPlayer *music_player;
+
+  struct PendingSong
+  {
+    QString song;
+    int char_id = 0;
+    QString showname_override;
+    bool looping = false;
+    int channel = 0;
+    int effect_flags = 0;
+  };
+  QMap<QString, PendingSong> m_pending_songs;
+  PendingCharSelection m_pending_char;
+  QString m_pending_fx_path;
+  QString m_pending_fx_sound;
+  QString m_pending_fx_char;
+  QString m_pending_fx_folder;
+
   AOSfxPlayer *sfx_player;
   AOSfxPlayer *objection_player;
   AOBlipPlayer *blip_player;
@@ -914,6 +960,7 @@ private:
   QLineEdit *ui_evidence_image_name;
   AOLineEditFilter *ui_evidence_image_name_filter;
   AOButton *ui_evidence_image_button;
+  AOEvidencePicker *ui_evidence_picker = nullptr;
   AOButton *ui_evidence_x;
   AOButton *ui_evidence_ok;
   AOButton *ui_evidence_switch;
@@ -935,11 +982,6 @@ private:
   QVector<int> ui_char_button_list_filtered;
   QVector<QTreeWidgetItem *> ui_char_list_items;
 
-  // Resolves character icons in small idle slices so page navigation never
-  // has to hit the filesystem.
-  QTimer *char_icon_warmup_timer = nullptr;
-  int char_icon_warmup_index = 0;
-
   AOButton *ui_back_to_lobby;
 
   QLineEdit *ui_char_password;
@@ -960,15 +1002,15 @@ private:
   void on_char_button_context_menu_requested(const QPoint &pos);
   void ensure_char_button_pool(int count);
   void put_button_in_place(int starting, int chars_on_this_page);
+  void prefetch_char_icons(int starting_index);
   void filter_character_list();
-  void start_char_icon_warmup();
-  void stop_char_icon_warmup();
-  void warm_char_icons_step();
-  void resolve_char_icon(int char_id);
 
   void initialize_emotes();
   void refresh_emotes();
   void set_emote_page();
+  // Warms the sprites of the emotes shown on the open emote page for the
+  // character the player is using.
+  void preload_emote_page(int first_emote, int count);
   void set_emote_dropdown();
 
   void initialize_evidence();
@@ -981,6 +1023,11 @@ private:
   void reset_ui();
 
   void regenerate_ic_chatlog();
+
+  void refresh_custom_objections();
+
+  void set_charname(QString char_name);
+
 signals:
   void chatMessageStarted();
   void chatMessageFinished();
@@ -1094,6 +1141,7 @@ private slots:
   void on_take_that_clicked();
   void on_custom_objection_clicked();
   void show_custom_objection_menu(const QPoint &pos);
+  void select_custom_objection(QAction *p_action);
 
   void show_emote_menu(const QPoint &pos);
 
@@ -1176,9 +1224,20 @@ private slots:
 
   // Proceed to parse the oldest chatmessage and remove it from the stack
   void chatmessage_dequeue();
+  // Starts webcache downloads for pending_chatmessage.
+  // Returns true if at least one download was started.
+  bool prefetch_pending_chatmessage_assets();
+  // Unpacks pending_chatmessage once every prefetched asset is resolved.
+  void continue_chatmessage_queue();
 
   void preview_emote(QString emote);
   void update_emote_preview();
+
+  void on_webcache_file_downloaded(const QString &relativePath);
+  void on_webcache_download_failed(const QString &relativePath);
+  void on_custom_objections_downloaded(const QString &relativePath,
+                                       const QStringList &files);
+  void on_custom_objections_failed(const QString &relativePath);
 };
 
 #endif // COURTROOM_H

@@ -524,7 +524,9 @@ void Options::setLogToDemoFileEnabled(bool value)
 
 QString Options::subTheme() const
 {
-  if (settingsSubTheme() == "server" && !m_server_subtheme.isEmpty()) {
+  if (settingsSubTheme() == QLatin1String("server")) {
+    // "server" is the setting that follows the server-provided subtheme; it
+    // is not a subtheme folder of its own, so without one there is none.
     return m_server_subtheme;
   }
   return settingsSubTheme();
@@ -663,26 +665,6 @@ void Options::setStopTypingIcon(bool value)
   config.setValue("stop_typing", value);
 }
 
-bool Options::assetStreaming() const
-{
-  return config.value("asset_streaming", false).toBool();
-}
-
-void Options::setAssetStreaming(bool value)
-{
-  config.setValue("asset_streaming", value);
-}
-
-bool Options::imageStreaming() const
-{
-  return config.value("image_streaming", false).toBool();
-}
-
-void Options::setImageStreaming(bool value)
-{
-  config.setValue("image_streaming", value);
-}
-
 bool Options::menuBarLocked() const
 {
   return config.value("menu_bar_visible_btn", true).toBool();
@@ -711,6 +693,27 @@ bool Options::crossfade() const
 void Options::setCrossfade(bool value)
 {
   config.setValue("crossfade", value);
+}
+
+// Webcache settings
+bool Options::webcacheEnabled() const
+{
+  return config.value("webcache_enabled", true).toBool();
+}
+
+void Options::setWebcacheEnabled(bool value)
+{
+  config.setValue("webcache_enabled", value);
+}
+
+int Options::webcacheExpiryHours() const
+{
+  return config.value("webcache_expiry_hours", 168).toInt();
+}
+
+void Options::setWebcacheExpiryHours(int hours)
+{
+  config.setValue("webcache_expiry_hours", hours);
 }
 
 // Default OOC autocompleter set
@@ -1006,14 +1009,9 @@ QString Options::getUIAsset(QString f_asset_name)
   QStringList l_paths{":/base/themes/" + Options::getInstance().theme() + "/" +
                       f_asset_name};
 
-  if (subTheme() == "server") {
-    if (serverSubTheme().isEmpty()) {
-      l_paths.prepend(":/base/themes/" + theme() + "/" + serverSubTheme() +
-                      "/" + f_asset_name);
-    }
-  }
-  else {
-    l_paths.prepend(":/base/themes/" + theme() + "/" + subTheme() + "/" +
+  const QString sub_theme = subTheme();
+  if (!sub_theme.isEmpty()) {
+    l_paths.prepend(":/base/themes/" + theme() + "/" + sub_theme + "/" +
                     f_asset_name);
   }
 

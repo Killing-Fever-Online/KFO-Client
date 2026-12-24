@@ -1,10 +1,13 @@
 #include "aosfxplayer.h"
-#include "file_functions.h"
+#include "webcache.h"
 
 AOSfxPlayer::AOSfxPlayer(QWidget *parent, AOApplication *p_ao_app)
+    : QObject(p_ao_app)
 {
   m_parent = parent;
   ao_app = p_ao_app;
+
+  connect(ao_app->webcache(), &WebCache::probeFinished, this, &AOSfxPlayer::on_webcache_probe_finished);
 }
 
 void AOSfxPlayer::clear()
@@ -26,6 +29,26 @@ void AOSfxPlayer::loop_clear()
 
 void AOSfxPlayer::play(QString p_sfx, QString p_character, QString p_misc)
 {
+  QString path = ao_app->get_sfx(p_sfx, p_misc, p_character);
+  if (path.isEmpty())
+  {
+    const AssetProbeTicket probe = ao_app->download_sfx(p_sfx, p_misc, p_character);
+    if (probe.state == AssetAvailability::Pending)
+    {
+      PendingSfx pending;
+      pending.sfx = p_sfx;
+      pending.character = p_character;
+      pending.misc = p_misc;
+      m_pending_sfx.insert(probe.probe, pending);
+      return;
+    }
+    path = ao_app->get_sfx(p_sfx, p_misc, p_character);
+  }
+  if (path.isEmpty())
+  {
+    return;
+  }
+
   for (int i = 0; i < m_channelmax; ++i) {
     if (BASS_ChannelIsActive(m_stream_list[i]) == BASS_ACTIVE_PLAYING)
       m_channel = (i + 1) % m_channelmax;
@@ -34,7 +57,7 @@ void AOSfxPlayer::play(QString p_sfx, QString p_character, QString p_misc)
       break;
     }
   }
-  QString path = ao_app->get_sfx(p_sfx, p_misc, p_character);
+
   if (path.endsWith(".opus"))
     m_stream_list[m_channel] = BASS_OPUS_StreamCreateFile(
         FALSE, path.utf16(), 0, 0,
@@ -98,4 +121,22 @@ void AOSfxPlayer::set_looping(bool toggle, int channel)
       BASS_ChannelFlags(m_stream_list[channel], BASS_SAMPLE_LOOP,
                         BASS_SAMPLE_LOOP); // set the LOOP flag
   }
+}
+
+void AOSfxPlayer::on_webcache_probe_finished(quint64 probe, const QString &relativePath)
+{
+  auto it = m_pending_sfx.find(probe);
+  if (it == m_pending_sfx.end())
+  {
+    return;
+  }
+
+  const PendingSfx pending = it.value();
+  m_pending_sfx.erase(it);
+  if (relativePath.isEmpty())
+  {
+    return;
+  }
+  // The sound is cached now; play() resolves it locally.
+  play(pending.sfx, pending.character, pending.misc);
 }

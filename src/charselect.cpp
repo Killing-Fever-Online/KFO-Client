@@ -4,12 +4,10 @@
 #include "debug_functions.h"
 #include "file_functions.h"
 #include "hardware_functions.h"
+#include "webcache.h"
 
-#include <QElapsedTimer>
-#include <QHash>
 #include <QMessageBox>
 #include <QPixmapCache>
-#include <QTimer>
 
 void Courtroom::construct_char_select()
 {
@@ -22,7 +20,9 @@ void Courtroom::construct_char_select()
   ui_char_list->setColumnCount(2);
   ui_char_list->setHeaderLabels({"Name", "ID"});
   ui_char_list->setHeaderHidden(true);
-  ui_char_list->header()->setSectionResizeMode(QHeaderView::ResizeToContents);
+  // Large character lists make ResizeToContents recompute widths on every
+  // visibility change; size the column once after populating instead.
+  ui_char_list->header()->setSectionResizeMode(0, QHeaderView::Interactive);
   ui_char_list->hideColumn(1);
   ui_char_list->setDropIndicatorShown(true);
   ui_char_list->setObjectName("ui_char_list");
@@ -77,12 +77,6 @@ void Courtroom::construct_char_select()
           &Courtroom::on_char_passworded_clicked);
   connect(ui_char_taken, &QCheckBox::stateChanged, this,
            &Courtroom::on_char_taken_clicked);
-
-  char_icon_warmup_timer = new QTimer(this);
-  // Let the UI breathe between slices; 0 ms would keep the event loop busy.
-  char_icon_warmup_timer->setInterval(100);
-  connect(char_icon_warmup_timer, &QTimer::timeout, this,
-          &Courtroom::warm_char_icons_step);
 }
 
 void Courtroom::set_char_select()
@@ -122,7 +116,6 @@ void Courtroom::set_char_select()
   truncate_label_text(ui_char_passworded, "char_passworded");
 
   filter_character_list();
-  start_char_icon_warmup();
 
   ui_char_search->setFocus();
 }
@@ -139,14 +132,17 @@ void Courtroom::set_char_select_page()
   QPoint f_spacing =
       ao_app->get_button_spacing("char_button_spacing", "courtroom_design.ini");
 
-  int s_button_size = static_cast<int>(button_width * Options::getInstance().themeScalingFactor());
+  const int s_button_size = qMax(
+      1, static_cast<int>(button_width * Options::getInstance().themeScalingFactor()));
+  const int column_stride = f_spacing.x() + s_button_size;
+  const int row_stride = f_spacing.y() + s_button_size;
 
-  char_columns =
-      ((ui_char_buttons->width() - s_button_size) / (f_spacing.x() + s_button_size)) +
-      1;
-  char_rows = ((ui_char_buttons->height() - s_button_size) /
-               (f_spacing.y() + s_button_size)) +
-              1;
+  char_columns = column_stride > 0
+      ? qMax(1, (ui_char_buttons->width() - s_button_size) / column_stride + 1)
+      : 1;
+  char_rows = row_stride > 0
+      ? qMax(1, (ui_char_buttons->height() - s_button_size) / row_stride + 1)
+      : 1;
   max_chars_on_page = qMax(1, char_columns * char_rows);
 
   for (AOCharButton *i_button : std::as_const(ui_char_button_list)) {
@@ -173,12 +169,10 @@ void Courtroom::set_char_select_page()
   const int starting = current_char_page * max_chars_on_page;
   const int chars_on_page = qMin(max_chars_on_page, filtered_size - starting);
 
-  // Make sure the visible page is resolved before the buttons ask for their
-  // icons. Usually this is a pure cache hit thanks to the idle warmup.
-  for (int i = 0; i < chars_on_page; ++i)
-    resolve_char_icon(ui_char_button_list_filtered.at(starting + i));
-
   put_button_in_place(starting, chars_on_page);
+  // Prefetch the next page at low priority so the next page turn is usually an
+  // instant cache hit, without delaying the visible page.
+  prefetch_char_icons(starting + chars_on_page);
 }
 
 void Courtroom::on_char_list_double_clicked(QTreeWidgetItem *p_item, int column)
@@ -204,49 +198,46 @@ void Courtroom::char_clicked(int n_char)
   if (n_char != -1)
   {
     QString char_name = char_list.at(n_char).name;
-    QString char_ini_path = ao_app->get_real_path(
-          ao_app->get_character_path(char_name, "char.ini"));
-    ao_app->net_manager->streamed_charname = char_name;
-
+    const VPath char_ini_vpath = ao_app->get_character_path(char_name, "char.ini");
+    const QString char_ini_path = ao_app->get_real_path(char_ini_vpath);
     if (!file_exists(char_ini_path)) {
-      if (ao_app->asset_url.isEmpty()) {
+      if (!ao_app->webcache()->remoteAssetsActive()) {
         call_error(tr("Could not find character (char.ini) for %1").arg(char_name));
         return;
-      } else {
-        QMessageBox msgBox;
-        msgBox.setText(tr("Could not find character (char.ini) for %1.\nAvailable asset url: %2").arg(char_name).arg(ao_app->asset_url));
-        msgBox.setInformativeText(tr("Do you want to download the character or use it via streaming?"));
-        QPushButton* btn1 = msgBox.addButton(tr("Download"), QMessageBox::AcceptRole);
-        QPushButton* btn2 = msgBox.addButton(tr("Streaming"), QMessageBox::AcceptRole);
-        QPushButton* btn3 = msgBox.addButton(tr("Cancel"), QMessageBox::RejectRole);
-        msgBox.setDefaultButton(btn3);
-        msgBox.exec();
-    
-        if (msgBox.clickedButton() == btn1) {
-            // I WILL change this later...
-            QString download_path = VPath(ao_app->asset_url + "characters/" + char_name + "/").toQString();
-            QString download_path_lower = VPath(ao_app->asset_url + "characters/" + char_name.toLower() + "/").toQString();
-            QStringList paths_to_download;
-            paths_to_download << download_path_lower << download_path;
-            qDebug() << paths_to_download;
-            ao_app->net_manager->download_folder(paths_to_download);
-            return;
-        } else if (msgBox.clickedButton() == btn2) {
-            QString streamed_ini_path = VPath(ao_app->asset_url + "characters/" + char_name + "/char.ini").toQString();
-            QString streamed_ini_path_lower = VPath(ao_app->asset_url + "characters/" + char_name.toLower() + "/char.ini").toQString();
-            qDebug() << streamed_ini_path;
-            ao_app->net_manager->start_image_streaming(streamed_ini_path, "");
-            ao_app->net_manager->start_image_streaming(streamed_ini_path_lower, "");
-        } else {
-            return;
-        }
+      }
+      const AssetTicket ticket = ao_app->webcache()->requestExact(
+          char_ini_vpath.toQString(), FetchPriority::High);
+      if (ticket.state == AssetAvailability::Pending) {
+        m_pending_char.request(char_name);
         return;
       }
+      if (ticket.state == AssetAvailability::Cached) {
+        // The file arrived after the cached miss was recorded.
+        ao_app->invalidate_lookup_cache();
+        const QString resolved = ao_app->get_real_path(char_ini_vpath);
+        if (file_exists(resolved)) {
+          m_pending_char.clear();
+          set_charname(char_name);
+          return;
+        }
+      }
+      m_pending_char.clear();
+      call_error(tr("Could not find character (char.ini) for %1").arg(char_name));
+      return;
     }
-
+    m_pending_char.clear();
     qDebug() << "Found char.ini for" << char_name << "at" << char_ini_path;
+    set_charname(char_name);
   }
+}
 
+void Courtroom::set_charname(QString char_name)
+{
+  int n_char = -1;
+  for (int cid = 0; cid < char_list.size(); cid++) {
+    if (char_list.at(cid).name == char_name)
+      n_char = cid;
+  }
   if (n_char != m_cid || n_char == -1) {
     ao_app->send_server_packet(
         new AOPacket("PW", {ui_char_password->text()}));
@@ -330,7 +321,8 @@ void Courtroom::put_button_in_place(int starting, int chars_on_this_page)
   int x_mod_count = 0;
   int y_mod_count = 0;
 
-  int size = static_cast<int>(button_width * Options::getInstance().themeScalingFactor());
+  const int size = qMax(
+      1, static_cast<int>(button_width * Options::getInstance().themeScalingFactor()));
   for (int i = 0; i < chars_on_this_page; ++i) {
     const int char_id = ui_char_button_list_filtered.at(starting + i);
     const char_type &f_char = char_list.at(char_id);
@@ -404,67 +396,33 @@ void Courtroom::character_loading_finished()
     }
   }
   ui_char_list->expandAll();
-
-  stop_char_icon_warmup();
-  char_icon_warmup_index = 0;
+  ui_char_list->resizeColumnToContents(0);
 
   if (!ao_app->demo_mode && ui_char_select_background->isVisible()) {
     filter_character_list();
-    start_char_icon_warmup();
   }
 }
 
-void Courtroom::resolve_char_icon(int char_id)
+void Courtroom::prefetch_char_icons(int starting_index)
 {
-  if (char_id < 0 || char_id >= char_list.size())
+  if (!ao_app->webcache()->remoteAssetsActive())
     return;
 
-  // The result is intentionally discarded: get_real_path() caches both hits
-  // and misses, so this is what makes later per-button lookups free.
-  ao_app->get_real_path(
-      ao_app->get_character_path(char_list.at(char_id).name, "char_icon"),
-      {".png"});
-}
-
-void Courtroom::start_char_icon_warmup()
-{
-  if (char_icon_warmup_timer == nullptr || char_list.isEmpty())
+  const int filtered_size = ui_char_button_list_filtered.size();
+  if (starting_index < 0 || starting_index >= filtered_size)
     return;
 
-  if (!char_icon_warmup_timer->isActive()) {
-    // Re-walk the list whenever warmup restarts. Cached entries are cheap
-    // hash hits, and this also picks up assets added since the last pass.
-    char_icon_warmup_index = 0;
-    char_icon_warmup_timer->start();
+  const int end = qMin(filtered_size, starting_index + max_chars_on_page);
+  for (int i = starting_index; i < end; ++i) {
+    const char_type &f_char =
+        char_list.at(ui_char_button_list_filtered.at(i));
+    const VPath char_path = ao_app->get_character_path(f_char.name, "char_icon");
+    if (!ao_app->get_real_path(char_path, {".png", ".webp"}).isEmpty())
+      continue;
+    ao_app->webcache()->requestAsset(AssetClass::CharIcon,
+                                     char_path.toQString(),
+                                     FetchPriority::Low);
   }
-}
-
-void Courtroom::stop_char_icon_warmup()
-{
-  if (char_icon_warmup_timer != nullptr)
-    char_icon_warmup_timer->stop();
-}
-
-void Courtroom::warm_char_icons_step()
-{
-  if (char_icon_warmup_index >= char_list.size()) {
-    stop_char_icon_warmup();
-    return;
-  }
-
-  QElapsedTimer budget;
-  budget.start();
-  while (char_icon_warmup_index < char_list.size()) {
-    resolve_char_icon(char_icon_warmup_index);
-    ++char_icon_warmup_index;
-    // Keep each slice short. A single cold icon can exceed the budget; that
-    // only happens once per asset, and every later page visit is a cache hit.
-    if (budget.elapsed() >= 4)
-      break;
-  }
-
-  if (char_icon_warmup_index >= char_list.size())
-    stop_char_icon_warmup();
 }
 
 void Courtroom::filter_character_list()
@@ -474,6 +432,7 @@ void Courtroom::filter_character_list()
   const QString search_text = ui_char_search->text();
   const bool show_taken = ui_char_taken->isChecked();
 
+  ui_char_list->setUpdatesEnabled(false);
   for (int i = 0; i < char_list.size(); i++) {
     if (i >= ui_char_list_items.size())
       break;
@@ -489,16 +448,18 @@ void Courtroom::filter_character_list()
     const bool matches_search =
         f_char.name.contains(search_text, Qt::CaseInsensitive) ||
         f_char.category.contains(search_text, Qt::CaseInsensitive);
+    const bool hidden = (!show_taken && f_char.taken) || !matches_search;
 
-    if ((!show_taken && f_char.taken) || !matches_search) {
-      current_char_list_item->setHidden(true);
+    if (current_char_list_item->isHidden() != hidden)
+      current_char_list_item->setHidden(hidden);
+    if (hidden)
       continue;
-    }
 
-    current_char_list_item->setHidden(false);
-    current_char_list_item->setDisabled(f_char.taken);
+    if (current_char_list_item->isDisabled() != f_char.taken)
+      current_char_list_item->setDisabled(f_char.taken);
     ui_char_button_list_filtered.append(i);
   }
+  ui_char_list->setUpdatesEnabled(true);
 
   current_char_page = 0;
   set_char_select_page();

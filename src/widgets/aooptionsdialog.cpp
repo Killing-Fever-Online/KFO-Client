@@ -6,6 +6,7 @@
 #include "mount_manager.h"
 #include "networkmanager.h"
 #include "options.h"
+#include "webcache.h"
 #include "package_metadata.h"
 
 #include <QCheckBox>
@@ -525,8 +526,10 @@ void AOOptionsDialog::savePressed()
     entry.save();
   }
 
-  if (asset_cache_dirty && ao_app != nullptr)
+  if (asset_cache_dirty && ao_app != nullptr) {
     ao_app->invalidate_lookup_cache();
+    ao_app->webcache()->fetchExtensions();
+  }
   asset_cache_dirty = false;
 
   if (l_reload_theme_required) {
@@ -680,8 +683,6 @@ void AOOptionsDialog::setupUI()
   FROM_UI(QCheckBox, hide_typing_cb)
   FROM_UI(QCheckBox, stop_typing_cb)
   FROM_UI(QCheckBox, menu_bar_visible_btn_cb)
-  FROM_UI(QCheckBox, asset_streaming_cb)
-  FROM_UI(QCheckBox, image_streaming_cb)
 
   registerOption<QDoubleSpinBox, double>("theme_scaling_factor_sb",
                                 &Options::themeScalingFactor,
@@ -775,12 +776,38 @@ void AOOptionsDialog::setupUI()
   registerOption<QCheckBox, bool>("auto_updates_cb",
                                   &Options::autoUpdates,
                                   &Options::setAutoUpdates);
-  registerOption<QCheckBox, bool>("image_streaming_cb",
-                                  &Options::imageStreaming,
-                                  &Options::setImageStreaming);
-  registerOption<QCheckBox, bool>("asset_streaming_cb",
-                                  &Options::assetStreaming,
-                                  &Options::setAssetStreaming);
+
+  // Webcache settings
+  FROM_UI(QCheckBox, webcache_enabled_cb)
+  FROM_UI(QSpinBox, webcache_expiry_spinbox)
+  FROM_UI(QPushButton, webcache_clear)
+  FROM_UI(QLabel, webcache_size_label)
+
+  registerOption<QCheckBox, bool>("webcache_enabled_cb", &Options::webcacheEnabled, &Options::setWebcacheEnabled);
+  registerOption<QSpinBox, int>("webcache_expiry_spinbox", &Options::webcacheExpiryHours, &Options::setWebcacheExpiryHours);
+  connect(ui_webcache_enabled_cb, &QCheckBox::toggled, this, [this] {
+    asset_cache_dirty = true;
+  });
+
+  connect(ui_webcache_clear, &QPushButton::clicked, this, [this] {
+    ao_app->webcache()->clearCache();
+    ui_webcache_size_label->setText(tr("Cache cleared"));
+  });
+
+  // Update cache size display
+  {
+    qint64 sizeBytes = ao_app->webcache()->getCacheSize();
+    QString sizeStr;
+    if (sizeBytes < 1024)
+      sizeStr = QString::number(sizeBytes) + " B";
+    else if (sizeBytes < 1024 * 1024)
+      sizeStr = QString::number(sizeBytes / 1024.0, 'f', 1) + " KB";
+    else if (sizeBytes < 1024 * 1024 * 1024)
+      sizeStr = QString::number(sizeBytes / (1024.0 * 1024.0), 'f', 1) + " MB";
+    else
+      sizeStr = QString::number(sizeBytes / (1024.0 * 1024.0 * 1024.0), 'f', 2) + " GB";
+    ui_webcache_size_label->setText(tr("Cache size: %1").arg(sizeStr));
+  }
 
   // Callwords tab. This could just be a QLineEdit, but no, we decided to allow
   // people to put a billion entries in.

@@ -1,6 +1,9 @@
 #include "aoevidencebutton.h"
 
 #include "file_functions.h"
+#include "webcache.h"
+
+#include <QMenu>
 
 AOEvidenceButton::AOEvidenceButton(QWidget *p_parent, AOApplication *p_ao_app,
                                    int p_x, int p_y, int p_w, int p_h)
@@ -25,34 +28,82 @@ AOEvidenceButton::AOEvidenceButton(QWidget *p_parent, AOApplication *p_ao_app,
 
   this->move(p_x, p_y);
   this->resize(p_w, p_h);
+  this->setContextMenuPolicy(Qt::CustomContextMenu);
   //  this->setAcceptDrops(true);
 
   connect(this, &AOEvidenceButton::clicked, this, &AOEvidenceButton::on_clicked);
+  connect(this, &QPushButton::customContextMenuRequested,
+          this, &AOEvidenceButton::showContextMenu);
+  connect(ao_app->webcache(), &WebCache::fileDownloaded,
+          this, &AOEvidenceButton::set_webpath);
+  connect(ao_app->webcache(), &WebCache::downloadFailed, this,
+          [this](const QString &relativePath) {
+            if (relativePath == m_download_path)
+            {
+              m_download_path.clear();
+              set_image_path({});
+            }
+          });
 }
 
 void AOEvidenceButton::set_image(QString p_image)
 {
-  QString image_path = ao_app->get_real_path(ao_app->get_evidence_path(p_image));
-  if (file_exists(p_image)) {
+  m_image = p_image;
+  m_download_path.clear();
+
+  QString pending_path;
+  const QString image_path =
+      ao_app->get_evidence_image_path(p_image, &pending_path);
+  if (image_path.isEmpty() && !pending_path.isEmpty())
+  {
+    m_download_path = pending_path;
+    set_image_path({});
+    return;
+  }
+  set_image_path(image_path);
+}
+
+void AOEvidenceButton::set_webpath(const QString &relativePath)
+{
+  if (relativePath != m_download_path)
+  {
+    return;
+  }
+  m_download_path.clear();
+  set_image_path(ao_app->get_real_path(VPath(relativePath)));
+}
+
+void AOEvidenceButton::set_image_path(const QString &imagePath)
+{
+  if (file_exists(imagePath))
+  {
     this->setText("");
     this->setStyleSheet(
-        "QPushButton { border-image: url(\"" + p_image +
+        "QPushButton { border-image: url(\"" + imagePath +
         "\") 0 0 0 0 stretch stretch; }"
         "QToolTip { color: #000000; background-color: #ffffff; border: 0px; }");
+    return;
   }
-  else if (file_exists(image_path)) {
-    this->setText("");
-    this->setStyleSheet(
-        "QPushButton { border-image: url(\"" + image_path +
-        "\") 0 0 0 0 stretch stretch; }"
-        "QToolTip { color: #000000; background-color: #ffffff; border: 0px; }");
+
+  this->setText(m_image);
+  this->setStyleSheet("QPushButton { border-image: url(); }"
+                      "QToolTip { background-image: url(); color: #000000; "
+                      "background-color: #ffffff; border: 0px; }");
+}
+
+void AOEvidenceButton::showContextMenu(const QPoint &pos)
+{
+  const QString absolutePath = ao_app->get_local_evidence_path(m_image);
+  if (absolutePath.isEmpty())
+  {
+    return;
   }
-  else {
-    this->setText(p_image);
-    this->setStyleSheet("QPushButton { border-image: url(); }"
-                        "QToolTip { background-image: url(); color: #000000; "
-                        "background-color: #ffffff; border: 0px; }");
-  }
+
+  QMenu menu(this);
+  QAction *openAction = menu.addAction(tr("Open file location"));
+  connect(openAction, &QAction::triggered, this,
+          [absolutePath]() { openFileLocation(absolutePath); });
+  menu.exec(mapToGlobal(pos));
 }
 
 void AOEvidenceButton::set_theme_image(QString p_image)

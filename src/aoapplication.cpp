@@ -10,6 +10,7 @@
 #include "mount_manager.h"
 #include "networkmanager.h"
 #include "options.h"
+#include "webcache.h"
 #include "package_installer.h"
 
 #include "widgets/aooptionsdialog.h"
@@ -25,6 +26,17 @@
 
 static QtMessageHandler original_message_handler;
 static AOApplication *message_handler_context;
+
+namespace {
+QString webcacheRootDir()
+{
+#ifdef Q_OS_LINUX
+  return get_app_dir_path() + "/webcache/";
+#else
+  return QCoreApplication::applicationDirPath() + "/webcache/";
+#endif
+}
+} // namespace
 void message_handler(QtMsgType type, const QMessageLogContext &context,
                      const QString &msg)
 {
@@ -52,6 +64,36 @@ AOApplication::AOApplication(int &argc, char **argv) : QApplication(argc, argv)
     }
   });
   discord = new AttorneyOnline::Discord();
+  m_webcache = new WebCache(webcacheRootDir(), this);
+  connect(m_webcache, &WebCache::extensionsLoaded, this,
+          &AOApplication::processPausedServerPackets);
+  connect(m_webcache, &WebCache::extensionsFailed, this,
+          &AOApplication::processPausedServerPackets);
+  connect(m_webcache, &WebCache::cacheCleared, this,
+          &AOApplication::invalidate_lookup_cache);
+  connect(m_webcache, &WebCache::fileDownloaded, this,
+          [this](const QString &relativePath) {
+            if (relativePath.contains("://"))
+              return;
+            m_lookup_cache.invalidatePath(relativePath);
+            const QString cachedPath = m_webcache->cachedPath(relativePath);
+            if (!cachedPath.isEmpty())
+              m_ini_cache.invalidate(cachedPath);
+            dir_listing_cache.clear();
+            dir_listing_exist_cache.clear();
+          });
+  connect(m_webcache, &WebCache::probeFinished, this,
+          [this](quint64 probe, const QString &) {
+            for (auto it = m_pending_audio_probes.begin();
+                 it != m_pending_audio_probes.end();) {
+              if (it.value() == probe) {
+                it = m_pending_audio_probes.erase(it);
+              }
+              else {
+                ++it;
+              }
+            }
+          });
 
   m_mounts = new MountManager(this);
   m_mounts->initialize();
@@ -68,9 +110,6 @@ AOApplication::AOApplication(int &argc, char **argv) : QApplication(argc, argv)
       QMetaObject::invokeMethod(w_lobby, "onReloadThemeRequested");
   });
   m_archive_drop_handler = new ArchiveDropHandler(m_package_installer, this);
-
-  asset_lookup_cache.reserve(2048);
-  asset_missing_cache.reserve(512);
 
   message_handler_context = this;
   original_message_handler = qInstallMessageHandler(message_handler);
@@ -99,6 +138,31 @@ AOApplication::~AOApplication()
   demo_controls = nullptr;
   delete discord;
   qInstallMessageHandler(original_message_handler);
+}
+
+WebCache *AOApplication::webcache() const
+{
+  return m_webcache;
+}
+
+void AOApplication::processPausedServerPackets()
+{
+  if (!m_waiting_for_extensions)
+  {
+    return;
+  }
+  m_waiting_for_extensions = false;
+
+  // Work from a local copy: replaying may queue new packets (e.g. another
+  // ASS for a different asset URL) that must wait for the next resolution.
+  QQueue<PausedServerPacket> queued;
+  queued.swap(m_paused_server_packets);
+  while (!queued.isEmpty())
+  {
+    const PausedServerPacket packet = queued.dequeue();
+    AOPacket *ao_packet = new AOPacket(packet.header, packet.contents);
+    server_packet_received(ao_packet);
+  }
 }
 
 void AOApplication::construct_lobby()

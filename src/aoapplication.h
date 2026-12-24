@@ -2,6 +2,10 @@
 #define AOAPPLICATION_H
 
 #include "widgets/aooptionsdialog.h"
+#include "assetformats.h"
+#include "assetlookupcache.h"
+#include "inifilecache.h"
+#include "webcache.h"
 #include "aopacket.h"
 #include "datatypes.h"
 #include "demoserver.h"
@@ -11,6 +15,7 @@
 
 #include <QApplication>
 #include <QFile>
+#include <QQueue>
 #include <QSettings>
 #include <QVector>
 
@@ -69,6 +74,8 @@ public:
   Lobby *w_lobby;
   Courtroom *w_courtroom;
   AttorneyOnline::Discord *discord;
+
+  WebCache *webcache() const;
 
   MountManager *mounts() const { return m_mounts; }
 
@@ -144,10 +151,6 @@ public:
 
   bool courtroom_loaded = false;
 
-  // Cache of all recently opened ini files associated by path - setting
-  // first arg: path, second arg: key, value
-  QMap<QString, QMap<QString, QVariant>> ini_cache;
-
   //////////////////versioning///////////////
 
   QString get_generation() const { return GENERATION; }
@@ -173,12 +176,19 @@ public:
   // implementation in path_functions.cpp
   VPath get_theme_path(QString p_file, QString p_theme="");
   VPath get_character_path(QString p_char, QString p_file);
+  QVector<VPath> get_emote_paths(QString p_filename, QString p_charname, bool p_is_preanim);
   VPath get_misc_path(QString p_misc, QString p_file);
   VPath get_sounds_path(QString p_file);
   VPath get_music_path(QString p_song);
   VPath get_background_path(QString p_file);
   VPath get_default_background_path(QString p_file);
   VPath get_evidence_path(QString p_file);
+  // Resolves local/base/mount files first, then the webcache. If the image is
+  // missing remotely, pendingPath receives its normalized cache path.
+  QString get_evidence_image_path(const QString &p_file,
+                                  QString *pendingPath = nullptr);
+  // Returns only a base/mount file, never a webcache or remote fallback.
+  QString get_local_evidence_path(const QString &p_file);
   QVector<VPath> get_asset_paths(QString p_element, QString p_theme="", QString p_subtheme="", QString p_default_theme="", QString p_misc="", QString p_character="", QString p_placeholder="");
   QString get_asset_path(QVector<VPath> pathlist);
   QString get_image_path(QVector<VPath> pathlist, bool static_image=false);
@@ -186,17 +196,30 @@ public:
   QString get_config_value(QString p_identifier, QString p_config, QString p_theme="", QString p_subtheme="", QString p_default_theme="", QString p_misc="");
   QString get_asset(QString p_element, QString p_theme="", QString p_subtheme="", QString p_default_theme="", QString p_misc="", QString p_character="", QString p_placeholder="");
   QString get_image(QString p_element, QString p_theme="", QString p_subtheme="", QString p_default_theme="", QString p_misc="", QString p_character="", QString p_placeholder="", bool static_image=false);
+  QVector<VPath> get_sfx_paths(QString p_sfx, QString p_misc="", QString p_character="");
   QString get_sfx(QString p_sfx, QString p_misc="", QString p_character="");
+  AssetProbeTicket download_sfx(QString p_sfx, QString p_misc="", QString p_character="");
   QString get_pos_path(const QString& pos, bool desk = false);
+  QVector<VPath> get_pos_paths(const QString& pos, bool desk = false);
   // pre-2.8 old style pos handling
   QString get_old_pos_path(const QString& pos, bool desk = false);
+  // DRO-style positions.ini of the current background, when it exists. Its
+  // groups are the positions and its "back"/"front" entries name the exact
+  // background/desk files; it overrides every legacy guess and design.ini.
+  QString background_positions_ini();
+  bool background_positions_ini_declares(const QString &p_pos);
+  // Remembers the file names a remote background folder contains (from its
+  // directory listing) so position lookups can resolve before the images
+  // themselves are downloaded.
+  void set_background_listing(const QString &p_background,
+                              const QStringList &p_files);
+  // True when the current background's listing has an image for stem.
+  bool background_listing_has_image(const QString &p_stem) const;
+  // Returns the server-dictated desk overlay path for pos, or empty.
+  QString get_pos_server_overlay(const QString &pos);
   QString get_case_sensitive_path(QString p_file);
   QString get_real_path(const VPath &vpath, const QStringList &suffixes={""});
   void invalidate_lookup_cache();
-  /// Drops cached resolutions for a single VPath (all suffix variants) and the
-  /// directory listings used for case-sensitive resolution. Unlike
-  /// invalidate_lookup_cache(), this leaves parsed INI data alone.
-  void invalidate_cached_path(const VPath &vpath);
 
   ////// Functions for reading and writing files //////
   // Implementations file_functions.cpp
@@ -375,6 +398,8 @@ public:
 
   // Returns p_char's blips (previously called their "gender")
   QString get_blips(QString p_char);
+  QString get_blip_name(QString p_char);
+  AssetProbeTicket download_blips(QString p_char);
 
   // Get a property of a given emote, or get it from "options" if emote doesn't have it
   QString get_emote_property(QString p_char, QString p_emote, QString p_property);
@@ -426,15 +451,44 @@ private:
   const int MINOR_VERSION = 1;
   const int HOTFIX = 0;
 
+  WebCache *m_webcache = nullptr;
+  struct LegacyPosPaths
+  {
+    QString back_name;
+    QString desk_name;
+    VPath back;
+    VPath desk;
+  };
+  QVector<LegacyPosPaths> get_legacy_pos_paths(const QString &pos);
+  QVector<VPath> get_pos_server_overlay_paths(const QString &pos);
+  void requestExactPaths(const QVector<VPath> &pathlist);
+  AssetProbeTicket download_audio_asset(const QVector<VPath> &pathlist,
+                                        AssetClass assetClass);
+
+  // While extensions.json is being fetched, server packets are held back so no
+  // asset is resolved with built-in fallbacks before the manifest is known.
+  struct PausedServerPacket
+  {
+    QString header;
+    QStringList contents;
+  };
+  bool m_waiting_for_extensions = false;
+  QQueue<PausedServerPacket> m_paused_server_packets;
+  void processPausedServerPackets();
+
   MountManager *m_mounts = nullptr;
   PackageInstaller *m_package_installer = nullptr;
   ArchiveDropHandler *m_archive_drop_handler = nullptr;
 
   QVector<server_type> server_list;
-  QHash<QString, QString> asset_lookup_cache;
-  QSet<QString> asset_missing_cache;
+  AssetLookupCache m_lookup_cache;
+  IniFileCache m_ini_cache;
+  QHash<QString, QStringList> m_background_listings;
   QHash<QString, QString> dir_listing_cache;
   QSet<QString> dir_listing_exist_cache;
+  // In-flight audio probes keyed by their pathlist so repeated resolution of
+  // the same sound joins the running probe instead of restarting it.
+  QHash<QString, quint64> m_pending_audio_probes;
 
   bool m_reconnecting = false;
 

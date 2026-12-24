@@ -1,5 +1,5 @@
 #include "courtroom.h"
-#include "mount_manager.h"
+#include "aoevidencepicker.h"
 #include "options.h"
 
 void Courtroom::initialize_evidence()
@@ -53,6 +53,7 @@ void Courtroom::initialize_evidence()
   ui_evidence_image_button = new AOButton(ui_evidence_overlay, ao_app);
   ui_evidence_image_button->setText(tr("Choose.."));
   ui_evidence_image_button->setObjectName("ui_evidence_image_button");
+  ui_evidence_picker = new AOEvidencePicker(ao_app, this);
   ui_evidence_x = new AOButton(ui_evidence_overlay, ao_app);
   ui_evidence_x->setToolTip(
       tr("Close the evidence display/editing overlay.\n"
@@ -211,13 +212,19 @@ void Courtroom::refresh_evidence()
   int y_spacing = f_spacing.y();
   int y_mod_count = 0;
 
-  evidence_columns = ((ui_evidence_buttons->width() - button_width) /
-                      (x_spacing + button_width)) +
-                     1;
-  evidence_rows = ((ui_evidence_buttons->height() - button_height) /
-                   (y_spacing + button_height)) +
-                  1;
+  const int x_stride = x_spacing + button_width;
+  const int y_stride = y_spacing + button_height;
+  if (x_stride <= 0 || y_stride <= 0)
+  {
+    evidence_columns = 1;
+    evidence_rows = 1;
+    max_evidence_on_page = 1;
+    ui_evidence_buttons->hide();
+    return;
+  }
 
+  evidence_columns = qMax(1, (ui_evidence_buttons->width() - button_width) / x_stride + 1);
+  evidence_rows = qMax(1, (ui_evidence_buttons->height() - button_height) / y_stride + 1);
   max_evidence_on_page = qMax(1, evidence_columns * evidence_rows);
 
   for (int n = 0; n < max_evidence_on_page; ++n) {
@@ -313,6 +320,7 @@ void Courtroom::set_evidence_list(QVector<evi_type> &p_evi_list)
 
 void Courtroom::set_evidence_page()
 {
+  max_evidence_on_page = qMax(1, max_evidence_on_page);
   int total_evidence = local_evidence_list.size();
 
   ui_evidence_left->hide();
@@ -402,34 +410,11 @@ void Courtroom::on_evidence_image_name_edited()
 
 void Courtroom::on_evidence_image_button_clicked()
 {
-  QDir dir(get_base_path() + "/evidence/");
-  QFileDialog dialog(this);
-  dialog.setFileMode(QFileDialog::ExistingFile);
-  dialog.setNameFilter(tr("Images (*.png)"));
-  dialog.setViewMode(QFileDialog::List);
-  dialog.setDirectory(dir);
-
-  QStringList filenames;
-
-  if (dialog.exec())
-    filenames = dialog.selectedFiles();
-
-  if (filenames.size() != 1)
-    return;
-
-  QString filename = filenames.at(0);
-  QStringList bases = ao_app->mounts()->resolvedMountPaths();
-  bases.prepend(get_base_path());
-  for (const QString &base : bases) {
-    QDir baseDir(base);
-    if (filename.startsWith(baseDir.absolutePath() + "/")) {
-      dir.setPath(baseDir.absolutePath() + "/evidence");
-      break;
-    }
+  if (ui_evidence_picker->choose() == QDialog::Accepted)
+  {
+    ui_evidence_image_name->setText(ui_evidence_picker->selectedImage());
+    on_evidence_image_name_edited();
   }
-  filename = dir.relativeFilePath(filename);
-  ui_evidence_image_name->setText(filename);
-  on_evidence_image_name_edited();
 }
 
 void Courtroom::on_evidence_clicked(int p_id)
@@ -454,6 +439,18 @@ void Courtroom::on_evidence_clicked(int p_id)
   }
   else if (f_real_id > local_evidence_list.size())
     return;
+
+  if (local_evidence_list.at(f_real_id).image.compare(
+          QStringLiteral("empty.png"), Qt::CaseInsensitive) == 0)
+  {
+    on_evidence_double_clicked(p_id);
+    if (ui_evidence_overlay->isVisible())
+    {
+      ui_evidence_name->setFocus(Qt::OtherFocusReason);
+      ui_evidence_name->selectAll();
+    }
+    return;
+  }
   
   if (!Options::getInstance().evidenceDoubleClickEdit()){
     on_evidence_double_clicked(p_id);

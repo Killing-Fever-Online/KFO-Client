@@ -1,8 +1,11 @@
 #include "courtroom.h"
+#include "backgroundpositions.h"
 #include "networkmanager.h"
 #include "options.h"
+#include "webcache.h"
 
 #include <QActionGroup>
+#include <QtConcurrent/QtConcurrentRun>
 
 Courtroom::Courtroom(AOApplication *p_ao_app) : QMainWindow()
 {
@@ -172,7 +175,16 @@ Courtroom::Courtroom(AOApplication *p_ao_app) : QMainWindow()
   ui_debug_log->setObjectName("ui_debug_log");
   connect(ao_app, &AOApplication::qt_log_message,
           this, &Courtroom::debug_message_handler);
-
+  connect(ao_app->webcache(), &WebCache::fileDownloaded, this, &Courtroom::on_webcache_file_downloaded);
+  connect(ao_app->webcache(), &WebCache::downloadFailed, this, &Courtroom::on_webcache_download_failed);
+  connect(ao_app->webcache(), &WebCache::probeFinished, this,
+          &Courtroom::continue_chatmessage_queue);
+  connect(ao_app->webcache(), &WebCache::directoryDownloaded,
+          this, &Courtroom::on_custom_objections_downloaded);
+  connect(ao_app->webcache(), &WebCache::directoryDownloaded,
+          this, &Courtroom::on_background_listing_downloaded);
+  connect(ao_app->webcache(), &WebCache::directoryDownloadFailed,
+          this, &Courtroom::on_custom_objections_failed);
   ui_server_chatlog = new AOTextArea(this);
   ui_server_chatlog->setReadOnly(true);
   ui_server_chatlog->setOpenExternalLinks(true);
@@ -487,11 +499,9 @@ Courtroom::Courtroom(AOApplication *p_ao_app) : QMainWindow()
   QAction* action_reload_theme = new QAction("Reload theme", this);
   QAction* action_call_mod = new QAction("Call mod", this);
   QAction* action_open_dl_manager = new QAction("DL Manager", this);
-  QAction* action_image_streaming = new QAction("Image streaming", this);
   QAction* action_settings = new QAction("Settings", this);
   QAction* action_return_lobby = new QAction("Return to Lobby", this);
   QAction* action_demo_controls = new QAction("Demo Controls...", this);
-  action_image_streaming->setEnabled(false);
   action_reload_theme->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_R));
   action_change_character->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_T));
   action_open_dl_manager->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_G));
@@ -546,7 +556,6 @@ Courtroom::Courtroom(AOApplication *p_ao_app) : QMainWindow()
   MainMenu->addAction(action_call_mod);            //  MAIN TAB
   MainMenu->addSeparator();                       //
   MainMenu->addAction(action_open_dl_manager);   //
-  MainMenu->addAction(action_image_streaming);  //
   MainMenu->addAction(action_settings);        //
   MainMenu->addAction(action_return_lobby);   //
   MainMenu->addAction(action_demo_controls);  //
@@ -1697,51 +1706,106 @@ void Courtroom::done_received()
   ui_spectator->show();
 }
 
+bool Courtroom::background_image_exists(const QString &p_stem) const
+{
+  if (file_exists(ao_app->get_image_suffix(ao_app->get_background_path(p_stem))))
+  {
+    return true;
+  }
+  return BackgroundPositions::hasImage(m_background_listing_files, p_stem);
+}
+
+void Courtroom::request_background_listing()
+{
+  if (!ao_app->webcache()->remoteAssetsActive())
+  {
+    return;
+  }
+  if (m_background_listing_requested.compare(current_background,
+                                              Qt::CaseInsensitive) == 0)
+  {
+    return;
+  }
+  m_background_listing_requested = current_background;
+  ao_app->webcache()->requestDirectory(QStringLiteral("background/")
+                                       + current_background);
+}
+
+void Courtroom::on_background_listing_downloaded(const QString &relativePath,
+                                                 const QStringList &files)
+{
+  const QString cleaned = QDir::cleanPath(relativePath);
+  static const QString prefix = QStringLiteral("background/");
+  if (!cleaned.startsWith(prefix, Qt::CaseInsensitive))
+  {
+    return;
+  }
+  const QString background = cleaned.mid(prefix.size());
+  if (background.isEmpty() || background.contains('/'))
+  {
+    return;
+  }
+  ao_app->set_background_listing(background, files);
+  if (background.compare(current_background, Qt::CaseInsensitive) != 0
+      || m_background_listing_files == files)
+  {
+    return;
+  }
+  m_background_listing_files = files;
+  // Rebuild the position dropdown now that the folder's files are known; the
+  // displayed background stays as it is.
+  set_background(current_background, false);
+}
+
 void Courtroom::set_background(QString p_background, bool display)
 {
   ui_vp_testimony->stop();
+  if (p_background.compare(current_background, Qt::CaseInsensitive) != 0)
+  {
+    m_background_listing_requested.clear();
+    m_background_listing_files.clear();
+  }
   current_background = p_background;
 
-  // welcome to hardcode central may I take your order of regularly scheduled
-  // CBT
-  QMap<QString, QString> default_pos;
-  default_pos["defenseempty"] = "def";
-  default_pos["helperstand"] = "hld";
-  default_pos["prosecutorempty"] = "pro";
-  default_pos["prohelperstand"] = "hlp";
-  default_pos["witnessempty"] = "wit";
-  default_pos["judgestand"] = "jud";
-  default_pos["jurystand"] = "jur";
-  default_pos["seancestand"] = "sea";
-
-  // Populate the dropdown list with all pos that exist on this bg
+  // DRO-Style positions.ini overrides all: when the background has one its
+  // groups are the positions, and design.ini is not consulted for them.
+  const QString positions_ini =
+      ao_app->get_real_path(ao_app->get_background_path("positions.ini"));
   QStringList pos_list = {};
-  for (const QString &key : default_pos.keys()) {
-    if (file_exists(
-            ao_app->get_image_suffix(ao_app->get_background_path(key)))) { // if we have pre-2.8-style positions, e.g. defenseempty.png
-      pos_list.append(default_pos[key]);
-    }
-  }
-  // design.ini positions=def,pro,wit,...
-  for (const QString &pos : ao_app->read_design_ini("positions", ao_app->get_background_path("design.ini")).split(",")) {
-    if (file_exists(ao_app->get_image_suffix(ao_app->get_background_path(pos)))) {
-      pos_list.append(pos);
-    }
-  }
-
-  // DRO-Style positions.ini overrides all
-  QString positions_ini = ao_app->get_real_path(ao_app->get_background_path("positions.ini"));
   if (file_exists(positions_ini)) {
-    pos_list.clear();
     QSettings settings(positions_ini, QSettings::IniFormat);
   #if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
     settings.setIniCodec("UTF-8");
   #endif
     QStringList keys = settings.childGroups();
     // UNFORTUNATLEY, the order of pos inserted will be unpredictable because ini's are unordered!
-    for (const QString &pos : keys) {
-      pos_list.append(pos);
+    pos_list = keys;
+  }
+  else {
+    if (ao_app->webcache()->remoteAssetsActive()) {
+      // A DRO background may still ship positions.ini: fetch it so its
+      // positions show up.
+      ao_app->webcache()->requestExact(
+          ao_app->get_background_path("positions.ini").toQString(),
+          FetchPriority::High);
     }
+    // Populate the dropdown list with all pos that exist on this bg
+    for (const BackgroundPositions::DefaultPosition &entry :
+         BackgroundPositions::defaults()) {
+      if (background_image_exists(entry.stem)) { // pre-2.8-style positions, e.g. defenseempty.png
+        pos_list.append(entry.pos);
+      }
+    }
+    // design.ini positions=def,pro,wit,...
+    for (const QString &pos : ao_app->read_design_ini("positions", ao_app->get_background_path("design.ini")).split(",")) {
+      if (background_image_exists(pos)) {
+        pos_list.append(pos);
+      }
+    }
+    // Remote backgrounds without positions.ini only reveal their position
+    // files through the folder listing; the dropdown is rebuilt when it
+    // arrives.
+    request_background_listing();
   }
 
   set_pos_dropdown(pos_list);
@@ -1832,7 +1896,10 @@ void Courtroom::set_pos_dropdown(QStringList pos_dropdowns)
   for (int n = 0; n < pos_dropdown_list.size(); ++n) {
     QString pos = pos_dropdown_list.at(n);
     ui_pos_dropdown->addItem(pos);
-    QPixmap image = QPixmap(ao_app->get_image_suffix(ao_app->get_background_path(ao_app->get_pos_path(pos))));
+    const QString pos_path = ao_app->get_pos_path(pos);
+    QPixmap image = pos_path.isEmpty()
+        ? QPixmap()
+        : QPixmap(ao_app->get_image_suffix(VPath(pos_path)));
     if (!image.isNull()) {
       image = image.scaledToHeight(ui_pos_dropdown->iconSize().height());
     }
@@ -1888,56 +1955,7 @@ void Courtroom::update_character(int p_cid, QString char_name, bool reset_emote)
   if (newchar) // Avoid infinite loop of death and suffering
     set_iniswap_dropdown();
 
-  ui_custom_objection->hide();
-  if (ao_app->custom_objection_supported) // if setting is enabled
-  {
-    custom_obj_menu->clear();
-    custom_objections_list.clear();
-    if (file_exists(ao_app->get_image_suffix(
-            ao_app->get_character_path(current_char, "custom")))) {
-      ui_custom_objection->show();
-      QString custom_name = ao_app->read_char_ini(f_char, "custom_name", "Shouts");
-      QAction *action;
-      if (custom_name != "")
-        action = custom_obj_menu->addAction(custom_name);
-      else
-        action = custom_obj_menu->addAction("Default");
-      custom_obj_menu->setDefaultAction(action);
-      objection_custom = "";
-    }
-    QString custom_objection_dir = ao_app->get_real_path(
-          ao_app->get_character_path(current_char, "custom_objections"));
-    if (dir_exists(custom_objection_dir)) {
-      ui_custom_objection->show();
-      QDir directory(custom_objection_dir);
-      QStringList custom_obj = directory.entryList(QStringList() << "*.jpg"
-                                                                 << "*.jpeg"
-                                                                 << "*.png"
-                                                                 << "*.gif"
-                                                                 << "*.apng"
-                                                                 << "*.webp",
-                                                   QDir::Files);
-      for (const QString &filename : custom_obj) {
-        CustomObjection custom_objection;
-        custom_objection.filename = filename;
-        QString custom_name = ao_app->read_char_ini(f_char, filename.left(filename.lastIndexOf(".")) + "_name", "Shouts");
-        QAction *action;
-        if (custom_name != "") {
-          custom_objection.name = custom_name;
-          action = custom_obj_menu->addAction(custom_name);
-        }
-        else {
-          custom_objection.name = filename.left(filename.lastIndexOf("."));
-          action = custom_obj_menu->addAction(custom_objection.name);
-        }
-        if (custom_obj_menu->defaultAction() == nullptr) {
-          custom_obj_menu->setDefaultAction(action);
-          objection_custom = custom_objection.filename;
-        }
-      custom_objections_list.append(custom_objection);
-      }
-    }
-  }
+  refresh_custom_objections();
 
   if (m_cid != -1) {
     ui_ic_chat_name->setPlaceholderText(char_list.at(m_cid).name);
@@ -1946,7 +1964,6 @@ void Courtroom::update_character(int p_cid, QString char_name, bool reset_emote)
     ui_ic_chat_name->setPlaceholderText("Spectator");
   }
   ui_char_select_background->hide();
-  stop_char_icon_warmup();
   // some servers may want spectators to still be able to chat (e.g. GM clients)
   // (if the server codebase doesn't filter spectator output that's just wack)
   // ui_ic_chat_message->setEnabled(m_cid != -1);
@@ -1968,8 +1985,12 @@ void Courtroom::enter_courtroom()
   else
     ui_additive->hide();
 
-  list_music();
-  list_areas();
+  // Character swaps re-enter the courtroom through PV; only rebuild the lists
+  // when the server actually sent new data.
+  if (m_music_list_dirty)
+    list_music();
+  if (m_area_list_dirty)
+    list_areas();
 
   switch (
       objection_state) // no need to reset these as it was done in set_widgets()
@@ -2064,6 +2085,7 @@ void Courtroom::list_music()
   if (ui_music_search->text() != "") {
     on_music_search_edited(ui_music_search->text());
   }
+  m_music_list_dirty = false;
 }
 
 // Todo: multithread this due to some servers having large as hell area list
@@ -2156,6 +2178,7 @@ void Courtroom::list_areas()
   if (ui_music_search->text() != "") {
     on_music_search_edited(ui_music_search->text());
   }
+  m_area_list_dirty = false;
 }
 
 void Courtroom::debug_message_handler(QtMsgType type, const QMessageLogContext &context,
@@ -2269,12 +2292,12 @@ void Courtroom::on_chat_return_pressed()
   // immediate_preanim#%
 
   QStringList packet_contents;
-  QString f_side;
-
-  if (selected_side == "")
+  // The position dropdown is what the player sees, so its text is the side
+  // that goes out with the message; an empty dropdown means the character's
+  // own side.
+  QString f_side = ui_pos_dropdown->currentText().trimmed();
+  if (f_side.isEmpty())
     f_side = ao_app->get_char_side(current_char);
-  else
-    f_side = selected_side;
 
   int f_desk_mod = DESK_SHOW;
 
@@ -2675,11 +2698,131 @@ void Courtroom::chatmessage_dequeue()
   if (chatmessage_queue.isEmpty())
     return;
 
+  // A chatmessage is already pending to be unpacked
+  if (!pending_chatmessage.isEmpty())
+    return;
+
   // Stop the text queue timer
   if (text_queue_timer->isActive())
     text_queue_timer->stop();
 
-  unpack_chatmessage(chatmessage_queue.dequeue());
+  // Before unpacking, make sure the asset can be initialized and web download is necessary (prefetch necessary content paths)
+  pending_chatmessage = chatmessage_queue.dequeue();
+
+  // make sure it fits the ms maximum size so we can actually access these properties
+  pending_chatmessage.resize(MS_MAXIMUM);
+
+  // Begin the logic for downloading the webcache assets, test if any downloads have actually started. If not, just unpack the chatmessage.
+  if (prefetch_pending_chatmessage_assets())
+  {
+    return;
+  }
+  // Downloading not necessary. Skip the webcache wait.
+  unpack_chatmessage(pending_chatmessage);
+  pending_chatmessage.clear();
+}
+
+bool Courtroom::prefetch_pending_chatmessage_assets()
+{
+  if (pending_chatmessage.isEmpty() || !ao_app->webcache()->remoteAssetsActive())
+  {
+    return false;
+  }
+
+  int dl_count = 0;
+
+  // background (positions.ini may need to be fetched first)
+  QString side = pending_chatmessage[SIDE];
+  if (current_side.isEmpty()) {
+      side = ao_app->get_char_side(pending_chatmessage[CHAR_NAME]);
+  }
+  dl_count += ui_vp_background->prefetch_image(side);
+  dl_count += ui_vp_desk->prefetch_image(side, true);
+
+  // download their char ini
+  {
+    const QString char_name = pending_chatmessage[CHAR_NAME];
+    const VPath char_ini_vpath = ao_app->get_character_path(char_name, "char.ini");
+    if (ao_app->get_real_path(char_ini_vpath).isEmpty()) {
+      const AssetTicket ticket = ao_app->webcache()->requestExact(
+          char_ini_vpath.toQString(), FetchPriority::High);
+      if (ticket.state == AssetAvailability::Pending) {
+        ++dl_count;
+      }
+    }
+  }
+
+  // download the message's sound effect
+  // This mirrors play_sfx(), which doesn't pass a character or misc name.
+  const QString message_sfx = pending_chatmessage[SFX_NAME];
+  if (!message_sfx.isEmpty() && message_sfx != "1" && message_sfx != "0"
+      && message_sfx != "-")
+  {
+    dl_count += ao_app->download_sfx(message_sfx).isPending();
+  }
+
+  // download the shout bubble and objection sound
+  QString objection_filename;
+  QString objection_sfx;
+  get_objection_assets(pending_chatmessage[OBJECTION_MOD], objection_filename, objection_sfx);
+  if (!objection_filename.isEmpty())
+  {
+    dl_count += ao_app->download_sfx(objection_sfx, ao_app->get_chat(pending_chatmessage[CHAR_NAME]), pending_chatmessage[CHAR_NAME]).isPending();
+    dl_count += ui_vp_objection->download_image(objection_filename, pending_chatmessage[CHAR_NAME], ao_app->get_chat(pending_chatmessage[CHAR_NAME]), false);
+  }
+
+  // download the zoom speedlines so the emote does not show without them
+  {
+    const int emote_mod = pending_chatmessage[EMOTE_MOD].toInt();
+    // 4 is the legacy zoompre marker that handle_emote_mod normalizes.
+    const bool zoom_emote = emote_mod == ZOOM || emote_mod == PREANIM_ZOOM
+        || emote_mod == 4;
+    if (!pending_chatmessage[EMOTE].isEmpty() && zoom_emote)
+    {
+      const QString speedline_side = pending_chatmessage[SIDE];
+      const QString speedlines =
+          (speedline_side == "pro" || speedline_side == "hlp"
+           || speedline_side == "wit")
+              ? QStringLiteral("prosecution_speedlines")
+              : QStringLiteral("defense_speedlines");
+      dl_count += ui_vp_speedlines->download_image(
+          speedlines, pending_chatmessage[CHAR_NAME],
+          ao_app->get_chat(pending_chatmessage[CHAR_NAME]), false);
+    }
+  }
+
+  // download the character's custom chatbox when it is allowed to be used
+  if (Options::getInstance().customChatboxEnabled())
+  {
+    const QString chat_misc = ao_app->get_chat(pending_chatmessage[CHAR_NAME]);
+    if (!chat_misc.isEmpty())
+    {
+      dl_count += ui_vp_chatbox->download_image(QStringLiteral("chat"),
+                                                chat_misc).isPending();
+    }
+  }
+
+  // download the character's blips
+  dl_count += ao_app->download_blips(pending_chatmessage[CHAR_NAME]).isPending();
+
+  // download the main player
+  dl_count += ui_vp_player_char->download_image(pending_chatmessage[PRE_EMOTE], pending_chatmessage[CHAR_NAME], true, false);
+  dl_count += ui_vp_player_char->download_image("(c)" + pending_chatmessage[PRE_EMOTE], pending_chatmessage[CHAR_NAME], true, false);
+  dl_count += ui_vp_player_char->download_image("(b)" + pending_chatmessage[EMOTE], pending_chatmessage[CHAR_NAME], false, false);
+  dl_count += ui_vp_player_char->download_image("(a)" + pending_chatmessage[EMOTE], pending_chatmessage[CHAR_NAME], false, false);
+
+  // pairing madness
+  if (!pending_chatmessage[OTHER_CHARID].isEmpty())
+      dl_count += ui_vp_sideplayer_char->download_image("(b)" + pending_chatmessage[OTHER_EMOTE], pending_chatmessage[OTHER_NAME], false, false);
+  if (!pending_chatmessage[THIRD_CHARID].isEmpty())
+      dl_count += ui_vp_thirdplayer_char->download_image("(a)" + pending_chatmessage[THIRD_EMOTE], pending_chatmessage[THIRD_NAME], false, false);
+
+  if (dl_count > 0)
+  {
+      qDebug() << "WebCache: " << dl_count << " downloads started. Delaying the queue";
+      return true;
+  }
+  return false;
 }
 
 void Courtroom::skip_chatmessage_queue()
@@ -2724,31 +2867,7 @@ void Courtroom::play_demo_music(const QString &song, int channel)
     return;
   }
 
-  m_demo_music_tracks[channel] = song;
-  if (channel == 0) {
-    if (music_player->music_watcher.isRunning())
-      music_player->music_watcher.cancel();
-    QString songClear = QUrl(song).fileName();
-    songClear = songClear.left(songClear.lastIndexOf('.'));
-    ui_music_display->show();
-    ui_music_name->setText(tr("[LOADING] %1").arg(songClear));
-#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
-    music_player->music_watcher.setFuture(QtConcurrent::run(
-        music_player, &AOMusicPlayer::play, song, channel, false, 0));
-#else
-    music_player->music_watcher.setFuture(QtConcurrent::run(
-        &AOMusicPlayer::play, music_player, song, channel, false, 0));
-#endif
-  }
-  else {
-#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
-    QtConcurrent::run(music_player, &AOMusicPlayer::play, song, channel, false,
-                      0);
-#else
-    QtConcurrent::run(&AOMusicPlayer::play, music_player, song, channel, false,
-                      0);
-#endif
-  }
+  play_song(song, -1, QString(), false, channel, 0);
 }
 
 void Courtroom::clearDemoMusic()
@@ -2879,6 +2998,8 @@ void Courtroom::restoreDemoSnapshot(const DemoSnapshot &snapshot)
 
 void Courtroom::unpack_chatmessage(QStringList p_contents)
 {
+  // This is dumb and redundant.
+  // m_chatmessage shouldn't be individual QString vars, it can just be a QStringList
   for (int n_string = 0; n_string < MS_MAXIMUM; ++n_string) {
     // Note that we have added stuff that vanilla clients and servers simply
     // won't send. So now, we have to check if the thing we want even exists
@@ -3062,58 +3183,61 @@ void Courtroom::log_chatmessage(QString f_message, int f_char_id, QString f_show
   }
 }
 
-bool Courtroom::handle_objection()
+void Courtroom::get_objection_assets(const QString &p_objection_mod, QString &p_filename, QString &p_sfx)
 {
-  // Check if a custom objection is in use
+  p_filename.clear();
+  p_sfx.clear();
+
   int objection_mod = 0;
   QString custom_objection = "";
-  if (m_chatmessage[OBJECTION_MOD].contains("4&")) {
+  if (p_objection_mod.contains("4&")) {
     objection_mod = 4;
-    custom_objection = m_chatmessage[OBJECTION_MOD].split(
-        "4&")[1]; // takes the name of custom objection.
+    custom_objection = p_objection_mod.split("4&")[1];
   }
   else {
-    objection_mod = m_chatmessage[OBJECTION_MOD].toInt();
+    objection_mod = p_objection_mod.toInt();
   }
 
+  switch (objection_mod) {
+  case 1:
+    p_filename = "holdit_bubble";
+    p_sfx = "holdit";
+    break;
+  case 2:
+    p_filename = "objection_bubble";
+    p_sfx = "objection";
+    break;
+  case 3:
+    p_filename = "takethat_bubble";
+    p_sfx = "takethat";
+    break;
+  case 4:
+    if (custom_objection != "") {
+      p_filename = "custom_objections/" + custom_objection.left(custom_objection.lastIndexOf("."));
+      p_sfx = p_filename;
+    }
+    else {
+      p_filename = "custom";
+      p_sfx = "custom";
+    }
+    break;
+  default:
+    break;
+  }
+}
+
+bool Courtroom::handle_objection()
+{
+  QString filename;
+  QString sfx_name;
+  get_objection_assets(m_chatmessage[OBJECTION_MOD], filename, sfx_name);
+
   // if an objection is used
-  if (objection_mod <= 4 && objection_mod >= 1) {
+  if (!filename.isEmpty()) {
     ui_vp_objection->set_static_duration(shout_static_time);
     ui_vp_objection->set_max_duration(shout_max_time);
-    QString filename;
-    switch (objection_mod) {
-    case 1:
-      filename = "holdit_bubble";
-      objection_player->play("holdit", m_chatmessage[CHAR_NAME],
-                             ao_app->get_chat(m_chatmessage[CHAR_NAME]));
-      break;
-    case 2:
-      filename = "objection_bubble";
-      objection_player->play("objection", m_chatmessage[CHAR_NAME],
-                             ao_app->get_chat(m_chatmessage[CHAR_NAME]));
-      break;
-    case 3:
-      filename = "takethat_bubble";
-      objection_player->play("takethat", m_chatmessage[CHAR_NAME],
-                             ao_app->get_chat(m_chatmessage[CHAR_NAME]));
-      break;
-    // case 4 is AO2 only
-    case 4:
-      if (custom_objection != "") {
-        filename = "custom_objections/" + custom_objection.left(custom_objection.lastIndexOf("."));
-        objection_player->play(filename,
-            m_chatmessage[CHAR_NAME],
-            ao_app->get_chat(m_chatmessage[CHAR_NAME]));
-      }
-      else {
-        filename = "custom";
-        objection_player->play(
-            "custom", m_chatmessage[CHAR_NAME],
-            ao_app->get_chat(m_chatmessage[CHAR_NAME]));
-      }
-      break;
-      m_chatmessage[EMOTE_MOD] = QChar(ushort(PREANIM));
-    }
+    objection_player->play(sfx_name, m_chatmessage[CHAR_NAME],
+                           ao_app->get_chat(m_chatmessage[CHAR_NAME]));
     ui_vp_video->set_muted(true);
     ui_vp_objection->load_image(
         filename, m_chatmessage[CHAR_NAME],
@@ -3483,21 +3607,23 @@ void Courtroom::do_effect(QString fx_path, QString fx_sound, QString p_char,
                           QString p_folder)
 {
   if (fx_path == "") {
+    m_pending_fx_path.clear();
     return;
   }
+  m_pending_fx_path = fx_path;
+  m_pending_fx_sound = fx_sound;
+  m_pending_fx_char = p_char;
+  m_pending_fx_folder = p_folder;
+
   QString effect = ao_app->get_effect(fx_path, p_char, p_folder);
   if (effect == "") {
+    if (ao_app->webcache()->pendingDownloads(QStringLiteral("evidence/")) == 0)
+    {
+      m_pending_fx_path.clear();
+    }
     return;
   }
 
-  if (fx_sound != "") {
-    sfx_player->play(fx_sound);
-  }
-
-  // Only check if effects are disabled after playing the sound if it exists
-  if (!Options::getInstance().effectsEnabled()) {
-    return;
-  }
   ui_vp_effect->transform_mode = ao_app->get_scaling(
       ao_app->get_effect_property(fx_path, p_char, p_folder, "scaling"));
   ui_vp_effect->stretch =
@@ -3568,6 +3694,27 @@ void Courtroom::do_effect(QString fx_path, QString fx_sound, QString p_char,
 
   ui_vp_effect->set_static_duration(max_duration);
   ui_vp_effect->set_max_duration(max_duration);
+  if (!Options::getInstance().effectsEnabled())
+  {
+    if (ao_app->webcache()->pendingDownloads(QStringLiteral("evidence/")) == 0)
+    {
+      if (fx_sound != "")
+      {
+        sfx_player->play(fx_sound);
+      }
+      m_pending_fx_path.clear();
+    }
+    return;
+  }
+  if (ao_app->webcache()->pendingDownloads(QStringLiteral("evidence/")) > 0)
+  {
+    return;
+  }
+  if (fx_sound != "")
+  {
+    sfx_player->play(fx_sound);
+  }
+  m_pending_fx_path.clear();
   ui_vp_effect->load_image(effect, looping);
   ui_vp_effect->set_cull_image(cull);
 }
@@ -3615,7 +3762,8 @@ void Courtroom::initialize_chatbox()
   }
   else // Aw yeah dude do some showname magic
   {
-    if (!ui_vp_chatbox->set_image("chat", p_misc))
+    if (!ui_vp_chatbox->set_image("chat", p_misc)
+        && !ui_vp_chatbox->isDownloadPending())
       ui_vp_chatbox->set_image("chatbox", p_misc);
 
 
@@ -4509,8 +4657,7 @@ void Courtroom::start_chat_ticking()
   if (last_misc != current_misc || char_color_rgb_list.size() < max_colors)
     gen_char_rgb_list(current_misc);
 
-  QString f_blips = ao_app->get_blips(m_chatmessage[CHAR_NAME]);
-  blip_player->set_blips(f_blips);
+  blip_player->set_blips(m_chatmessage[CHAR_NAME]);
 
   // means text is currently ticking
   text_state = 1;
@@ -4796,7 +4943,8 @@ void Courtroom::play_sfx()
   {
     this->do_screenshake();
   }
-  if (sfx_name == "1")
+  if (sfx_name.isEmpty() || sfx_name == "1" || sfx_name == "0"
+      || sfx_name == "-")
     return;
 
   sfx_player->play(sfx_name);
@@ -4811,8 +4959,8 @@ void Courtroom::set_scene(bool show_desk, QString f_side)
   if (current_side.isEmpty()) {
     f_side = ao_app->get_char_side(current_char);
   }
-  ui_vp_background->load_image(ao_app->get_pos_path(f_side));
-  ui_vp_desk->load_image(ao_app->get_pos_path(f_side, true));
+  ui_vp_background->load_image(f_side);
+  ui_vp_desk->load_image(f_side, true);
 
   if (show_desk)
     ui_vp_desk->show();
@@ -4886,9 +5034,7 @@ void Courtroom::handle_song(QStringList *p_contents)
   int effect_flags = 0; // No effects by default - vanilla functionality
 
   QString f_song = f_contents.at(0);
-  const QString packet_song = f_song;
-  QString f_song_clear = QUrl(f_song).fileName();
-  f_song_clear = f_song_clear.left(f_song_clear.lastIndexOf('.'));
+
 
   int n_char = f_contents.at(1).toInt(&ok);
   if (!ok)
@@ -4911,24 +5057,66 @@ void Courtroom::handle_song(QStringList *p_contents)
       return;
   }
 
-  if(!file_exists(ao_app->get_sfx_suffix(ao_app->get_music_path(f_song))) && !f_song.startsWith("http")
-          && f_song != "~stop.mp3" && !ao_app->asset_url.isEmpty()) {
-      f_song = (ao_app->asset_url + "sounds/music/" + f_song).toLower();
+  QString showname_override;
+  if (p_contents->length() > 2) {
+    showname_override = p_contents->at(2);
   }
+
+  play_song(f_song, n_char, showname_override, looping, channel, effect_flags);
+}
+
+void Courtroom::play_song(QString f_song, int n_char, QString showname_override,
+                          bool looping, int channel, int effect_flags)
+{
+  QString f_song_clear = QUrl(f_song).fileName();
+  f_song_clear = f_song_clear.left(f_song_clear.lastIndexOf('.'));
 
   bool is_stop = (f_song == "~stop.mp3");
   if (channel >= 0) {
     const int trackChannel = channel % DemoSnapshot::musicChannelCount;
     m_demo_music_tracks[trackChannel] =
-        packet_song == QStringLiteral("~stop.mp3") ? QString() : packet_song;
+        is_stop ? QString() : f_song;
   }
+
+  QString music_name = f_song;
+  QString playback_path = f_song.startsWith("http")
+      ? f_song
+      : ao_app->get_sfx_suffix(ao_app->get_music_path(music_name));
+
+  if (!is_stop && !f_song.startsWith("http") && playback_path.isEmpty())
+  {
+    const VPath music_path = ao_app->get_music_path(music_name);
+    const AssetTicket ticket = ao_app->webcache()->requestAsset(
+        AssetClass::Music, music_path.toQString(), FetchPriority::High);
+    if (ticket.state == AssetAvailability::Pending)
+    {
+      PendingSong pending;
+      pending.song = f_song;
+      pending.char_id = n_char;
+      pending.showname_override = showname_override;
+      pending.looping = looping;
+      pending.channel = channel;
+      pending.effect_flags = effect_flags;
+      m_pending_songs.insert(ticket.relativePath, pending);
+
+      if (channel == 0)
+      {
+        ui_music_display->show();
+        ui_music_name->setText(tr("[LOADING] %1").arg(f_song_clear));
+      }
+      return;
+    }
+    if (ticket.state == AssetAvailability::Cached)
+    {
+      playback_path = ao_app->get_sfx_suffix(music_path);
+    }
+  }
+
   if (n_char >= 0 && n_char < char_list.size()) {
     QString str_char = char_list.at(n_char).name;
     QString str_show = ao_app->get_showname(str_char);
-    if (p_contents->length() > 2) {
-      if (p_contents->at(2) != "") {
-        str_show = p_contents->at(2);
-      }
+    if (!showname_override.isEmpty()) {
+      str_show = showname_override;
     }
     if (!mute_map.value(n_char)) {
       bool selfname = n_char == m_cid;
@@ -4952,11 +5140,12 @@ void Courtroom::handle_song(QStringList *p_contents)
     ui_music_display->show();
     ui_music_name->setText(tr("[LOADING] %1").arg(f_song_clear));
   }
+
 #if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
-  music_player->music_watcher.setFuture(QtConcurrent::run(music_player, &AOMusicPlayer::play, f_song, channel,
+  music_player->music_watcher.setFuture(QtConcurrent::run(music_player, &AOMusicPlayer::play, f_song, playback_path, channel,
                                                           looping, effect_flags));
 #else
-  music_player->music_watcher.setFuture(QtConcurrent::run(&AOMusicPlayer::play, music_player, f_song, channel,
+  music_player->music_watcher.setFuture(QtConcurrent::run(&AOMusicPlayer::play, music_player, f_song, playback_path, channel,
                                                           looping, effect_flags));
 #endif
 }
@@ -6374,19 +6563,236 @@ void Courtroom::on_take_that_clicked()
   ui_ic_chat_message->setFocus();
 }
 
+void Courtroom::refresh_custom_objections()
+{
+  if (m_custom_directory_char != current_char)
+  {
+    m_custom_directory_char = current_char;
+    m_remote_custom_objections.clear();
+    m_custom_directory_requested = false;
+    objection_custom.clear();
+  }
+  const QString selected_custom = objection_custom;
+
+  ui_custom_objection->hide();
+  custom_obj_menu->clear();
+  custom_objections_list.clear();
+  if (!ao_app->custom_objection_supported)
+  {
+    objection_custom.clear();
+    return;
+  }
+
+  const VPath custom_path = ao_app->get_character_path(current_char, "custom");
+  const bool has_custom_image = !ao_app->get_image_suffix(custom_path).isEmpty();
+  const bool has_custom_sound = !ao_app->get_sfx_suffix(custom_path).isEmpty();
+  if (ao_app->webcache()->remoteAssetsActive())
+  {
+    if (!has_custom_image)
+    {
+      ao_app->webcache()->requestAsset(AssetClass::Emote,
+                                       custom_path.toQString(),
+                                       FetchPriority::High);
+    }
+    if (!has_custom_sound)
+    {
+      ao_app->download_sfx("custom", "", current_char);
+    }
+  }
+
+  QAction *default_custom_action = nullptr;
+  if (has_custom_image || has_custom_sound)
+  {
+    const QString custom_name =
+        ao_app->read_char_ini(current_char, "custom_name", "Shouts");
+    default_custom_action = custom_obj_menu->addAction(
+        custom_name.isEmpty() ? "Default" : custom_name);
+  }
+
+  const VPath directory_path =
+      ao_app->get_character_path(current_char, "custom_objections");
+  const QString custom_objection_dir = ao_app->get_real_path(directory_path);
+  QStringList custom_obj;
+  if (dir_exists(custom_objection_dir))
+  {
+    QDir directory(custom_objection_dir);
+    custom_obj = directory.entryList(QDir::Files);
+  }
+  else
+  {
+    custom_obj = m_remote_custom_objections;
+    if (ao_app->webcache()->remoteAssetsActive() && !m_custom_directory_requested)
+    {
+      m_custom_directory_requested = true;
+      ao_app->webcache()->requestDirectory(directory_path.toQString());
+    }
+  }
+
+  QAction *first_custom_action = nullptr;
+  QAction *selected_action = nullptr;
+  QString first_custom_filename;
+  const QStringList image_extensions = {
+      "jpg", "jpeg", "png", "gif", "apng", "webp"};
+  for (const QString &filename : custom_obj)
+  {
+    if (!image_extensions.contains(QFileInfo(filename).suffix().toLower()))
+    {
+      continue;
+    }
+
+    CustomObjection custom_objection;
+    custom_objection.filename = filename;
+    const QString basename = filename.left(filename.lastIndexOf('.'));
+    const QString custom_name =
+        ao_app->read_char_ini(current_char, basename + "_name", "Shouts");
+    QAction *action;
+    if (!custom_name.isEmpty())
+    {
+      custom_objection.name = custom_name;
+      action = custom_obj_menu->addAction(custom_name);
+    }
+    else
+    {
+      custom_objection.name = basename;
+      action = custom_obj_menu->addAction(basename);
+    }
+
+    if (first_custom_action == nullptr)
+    {
+      first_custom_action = action;
+      first_custom_filename = filename;
+    }
+    if (filename == selected_custom)
+    {
+      selected_action = action;
+    }
+    custom_objections_list.append(custom_objection);
+  }
+
+  // Fetch the listed custom objection art and sound up front so a menu pick
+  // plays without waiting on the asset host.
+  if (ao_app->webcache()->remoteAssetsActive())
+  {
+    const QString chat_misc = ao_app->get_chat(current_char);
+    for (const CustomObjection &custom_objection : custom_objections_list)
+    {
+      const QString basename =
+          custom_objection.filename.left(custom_objection.filename.lastIndexOf('.'));
+      if (basename.isEmpty())
+      {
+        continue;
+      }
+      ao_app->webcache()->requestAsset(
+          AssetClass::Emote,
+          ao_app->get_character_path(current_char, "custom_objections/" + basename).toQString(),
+          FetchPriority::Low);
+      ao_app->download_sfx("custom_objections/" + basename, chat_misc, current_char);
+    }
+  }
+
+  if (selected_action != nullptr)
+  {
+    custom_obj_menu->setDefaultAction(selected_action);
+    objection_custom = selected_custom;
+  }
+  else if (default_custom_action != nullptr)
+  {
+    custom_obj_menu->setDefaultAction(default_custom_action);
+    objection_custom.clear();
+  }
+  else if (first_custom_action != nullptr)
+  {
+    custom_obj_menu->setDefaultAction(first_custom_action);
+    objection_custom = first_custom_filename;
+  }
+  else
+  {
+    objection_custom.clear();
+  }
+
+  if (!custom_obj_menu->actions().isEmpty())
+  {
+    ui_custom_objection->show();
+  }
+}
+
+void Courtroom::on_custom_objections_downloaded(const QString &relativePath,
+                                                const QStringList &files)
+{
+  const QString expected = QDir::cleanPath(
+      ao_app->get_character_path(current_char, "custom_objections").toQString())
+      .toLower();
+  if (QDir::cleanPath(relativePath).toLower() != expected)
+  {
+    return;
+  }
+
+  m_custom_directory_char = current_char;
+  m_custom_directory_requested = true;
+  m_remote_custom_objections = files;
+  refresh_custom_objections();
+}
+
+void Courtroom::on_custom_objections_failed(const QString &relativePath)
+{
+  const QString expected = QDir::cleanPath(
+      ao_app->get_character_path(current_char, "custom_objections").toQString())
+      .toLower();
+  if (QDir::cleanPath(relativePath).toLower() == expected)
+  {
+    m_custom_directory_requested = false;
+  }
+}
+
+void Courtroom::select_custom_objection(QAction *p_action)
+{
+  if (p_action == nullptr)
+    return;
+
+  if (p_action->text() == ao_app->read_char_ini(current_char, "custom_name", "Shouts") ||
+      p_action->text() == "Default")
+  {
+    objection_custom = "";
+  }
+  else
+  {
+    for (const CustomObjection &custom_objection : custom_objections_list)
+    {
+      if (custom_objection.name == p_action->text())
+      {
+        objection_custom = custom_objection.filename;
+        break;
+      }
+    }
+  }
+
+  ui_objection->set_image("objection");
+  ui_take_that->set_image("takethat");
+  ui_hold_it->set_image("holdit");
+  ui_custom_objection->set_image("custom_selected");
+  objection_state = 4;
+  custom_obj_menu->setDefaultAction(p_action);
+}
+
 void Courtroom::on_custom_objection_clicked()
 {
   if (objection_state == 4) {
     ui_custom_objection->set_image("custom");
     objection_state = 0;
+    ui_ic_chat_message->setFocus();
+    return;
   }
-  else {
-    ui_objection->set_image("objection");
-    ui_take_that->set_image("takethat");
-    ui_hold_it->set_image("holdit");
 
-    ui_custom_objection->set_image("custom_selected");
-    objection_state = 4;
+  // Left click opens the shout picker as well when the character has more
+  // than one custom objection; the picked shout is then toggled on.
+  if (custom_obj_menu->actions().size() > 1)
+  {
+    select_custom_objection(custom_obj_menu->exec(
+        ui_custom_objection->mapToGlobal(ui_custom_objection->rect().center())));
+  }
+  else
+  {
+    select_custom_objection(custom_obj_menu->defaultAction());
   }
 
   ui_ic_chat_message->setFocus();
@@ -6395,25 +6801,7 @@ void Courtroom::on_custom_objection_clicked()
 void Courtroom::show_custom_objection_menu(const QPoint &pos)
 {
   QPoint globalPos = ui_custom_objection->mapToGlobal(pos);
-  QAction *selecteditem = custom_obj_menu->exec(globalPos);
-  if (selecteditem) {
-    ui_objection->set_image("objection");
-    ui_take_that->set_image("takethat");
-    ui_hold_it->set_image("holdit");
-    ui_custom_objection->set_image("custom_selected");
-    if (selecteditem->text() == ao_app->read_char_ini(current_char, "custom_name", "Shouts") || selecteditem->text() == "Default")
-      objection_custom = "";
-    else {
-      foreach (CustomObjection custom_objection, custom_objections_list) {
-        if (custom_objection.name == selecteditem->text()) {
-          objection_custom = custom_objection.filename;
-          break;
-        }
-      }
-    }
-    objection_state = 4;
-    custom_obj_menu->setDefaultAction(selecteditem);
-  }
+  select_custom_objection(custom_obj_menu->exec(globalPos));
 }
 
 void Courtroom::on_realization_clicked()
@@ -6768,6 +7156,8 @@ void Courtroom::on_reload_theme_clicked()
   set_courtroom_size();
   set_widgets();
   update_character(m_cid, ui_iniswap_dropdown->itemText(ui_iniswap_dropdown->currentIndex()));
+  m_music_list_dirty = true;
+  m_area_list_dirty = true;
   enter_courtroom();
   gen_char_rgb_list(ao_app->get_chat(current_char));
 
@@ -7190,3 +7580,144 @@ Courtroom::~Courtroom()
   delete blip_player;
   delete menu_bar;
 }
+
+void Courtroom::on_webcache_file_downloaded(const QString &relativePath)
+{
+  if (relativePath.contains("/custom"))
+  {
+    refresh_custom_objections();
+  }
+  if (relativePath.endsWith("/char.ini"))
+  {
+    const QString char_ini_path = QDir::cleanPath(
+        ao_app->get_character_path(current_char, "char.ini").toQString()).toLower();
+    if (relativePath == char_ini_path)
+    {
+      refresh_custom_objections();
+    }
+  }
+
+  if (relativePath.endsWith("/sounds.ini") || relativePath.endsWith("/soundlist.ini"))
+  {
+    set_sfx_dropdown();
+  }
+
+  if (relativePath.endsWith("courtroom_design.ini"))
+  {
+    refresh_emotes();
+    refresh_evidence();
+    set_emote_page();
+    set_evidence_page();
+    if (ui_char_select_background->isVisible())
+    {
+      set_char_select_page();
+    }
+  }
+
+  if (pending_chatmessage.isEmpty() && !m_pending_fx_path.isEmpty())
+  {
+    do_effect(m_pending_fx_path, m_pending_fx_sound,
+              m_pending_fx_char, m_pending_fx_folder);
+  }
+
+  auto song_it = m_pending_songs.find(relativePath);
+  if (song_it != m_pending_songs.end())
+  {
+    const PendingSong pending = song_it.value();
+    m_pending_songs.erase(song_it);
+    play_song(pending.song, pending.char_id, pending.showname_override,
+              pending.looping, pending.channel, pending.effect_flags);
+  }
+
+  // Invalidate the asset lookup cache so future lookups find the cached file
+  // ao_app->invalidate_lookup_cache();
+  if (ui_char_select_background->isVisible())
+  {
+    const QString pending_character = m_pending_char.onDownloaded(relativePath);
+    if (!pending_character.isEmpty())
+    {
+      set_charname(pending_character);
+    }
+  }
+
+  // A remote background design.ini can declare extra dropdown positions.
+  if (relativePath.endsWith("/design.ini"))
+  {
+    const QString background_design = QDir::cleanPath(
+        ao_app->get_background_path("design.ini").toQString()).toLower();
+    if (relativePath == background_design)
+    {
+      set_background(current_background, false);
+    }
+  }
+
+  // A remote positions.ini changes which positions are available.
+  if (relativePath.endsWith("/positions.ini"))
+  {
+    set_background(current_background, false);
+    if (pending_chatmessage.isEmpty())
+    {
+      // The layer that requested positions.ini already reloaded itself from
+      // its own signal handler. Refresh the other layer as well.
+      if (!ui_vp_background->hasPendingDownload())
+      {
+        ui_vp_background->load_image(current_side);
+      }
+      if (!ui_vp_desk->hasPendingDownload())
+      {
+        ui_vp_desk->load_image(current_side, true);
+      }
+    }
+  }
+
+  continue_chatmessage_queue();
+}
+
+void Courtroom::on_webcache_download_failed(const QString &relativePath)
+{
+  if (relativePath.contains("/custom"))
+  {
+    refresh_custom_objections();
+  }
+
+  if (pending_chatmessage.isEmpty() && !m_pending_fx_path.isEmpty())
+  {
+    do_effect(m_pending_fx_path, m_pending_fx_sound,
+              m_pending_fx_char, m_pending_fx_folder);
+  }
+
+  m_pending_char.onDownloadFailed(relativePath);
+
+  auto song_it = m_pending_songs.find(relativePath);
+  if (song_it != m_pending_songs.end())
+  {
+    const PendingSong pending = song_it.value();
+    m_pending_songs.erase(song_it);
+    // Re-run resolution so the next advertised extension can be attempted,
+    // then fall through to the streaming fallback if nothing is left.
+    play_song(pending.song, pending.char_id, pending.showname_override,
+              pending.looping, pending.channel, pending.effect_flags);
+  }
+
+  continue_chatmessage_queue();
+}
+
+void Courtroom::continue_chatmessage_queue()
+{
+  if (pending_chatmessage.isEmpty())
+    return;
+
+  // Re-run resolution: a fetched positions.ini can now start the exact
+  // background downloads, a finished probe can retire a pending sound, and a
+  // completed asset can let the message unpack.
+  if (prefetch_pending_chatmessage_assets())
+    return;
+  if (ao_app->webcache()->pendingDownloads(QStringLiteral("evidence/")) > 0)
+    return;
+
+  // Process the finalized chat message (we ran out of pending downloads)
+  unpack_chatmessage(pending_chatmessage);
+  pending_chatmessage.clear();
+}
+
+

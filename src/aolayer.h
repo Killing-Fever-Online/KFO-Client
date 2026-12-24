@@ -1,20 +1,22 @@
 #ifndef AOLAYER_H
 #define AOLAYER_H
 
+#include "backgroundpending.h"
+#include "spriteanimation.h"
+#include "webcache.h"
+
 #include <QDebug>
 #include <QElapsedTimer>
-#include <QImageReader>
+#include <QFutureWatcher>
 #include <QLabel>
 #include <QTimer>
 #include <QBitmap>
-#include <QtConcurrent/QtConcurrentRun>
-#include <QMutex>
-#include <QWaitCondition>
 #include <QGraphicsEffect>
+#include <QPointer>
 #include <QPropertyAnimation>
+#include <QSet>
 
 class AOApplication;
-class NetworkManager;
 class VPath;
 
 // "Brief" explanation of what the hell this is:
@@ -62,7 +64,7 @@ public:
   bool masked = true; // Set a mask to the dimensions of the widget?
 
   // Set the movie's image to provided paths, preparing for playback.
-  void start_playback(QString p_image);
+  virtual void start_playback(QString p_image);
 
   void set_play_once(bool p_play_once);
   void set_cull_image(bool p_cull_image);
@@ -104,15 +106,13 @@ public:
 
 protected:
   AOApplication *ao_app;
-  NetworkManager *net_manager;
-  QVector<QPixmap> movie_frames;
+  QVector<QImage> movie_frames;
   QVector<int> movie_delays;
 
   QTimer *preanim_timer;
   QTimer *shfx_timer;
   QTimer *ticker;
   QString last_path;
-  QImageReader m_reader;
 
   QElapsedTimer actual_time;
 
@@ -135,31 +135,34 @@ protected:
 
   int duration = 0;
 
+  void request_animation_metadata(const QString &relativePath);
+  bool consume_animation_metadata(const QString &relativePath);
+  QString m_pending_metadata_path;
+
   // Start playback of the movie (if animated).
-  void play();
+  virtual void play();
+  bool isLoading() const { return m_loading; }
 
   // Freeze the movie at the current frame.
   void freeze();
 
-  // Retreive a pixmap adjused for mirroring/aspect ratio shenanigans from a
-  // provided QImage
-  QPixmap get_pixmap(QImage image);
+  // Called after the current animation is decoded and before playback starts.
+  virtual void on_animation_ready();
 
-  // Set the movie's frame to provided pixmap
-  void set_frame(QPixmap f_pixmap);
-  // Center the QLabel in the viewport based on the dimensions of f_pixmap
-  void center_pixmap(QPixmap f_pixmap);
+  QPixmap get_pixmap(const QImage &image) const;
+  void set_frame(const QImage &image);
+  void center_pixmap();
 
 private:
-  // Populates the frame and delay vectors.
-  void populate_vectors();
-
-  // used in populate_vectors
-  void load_next_frame();
-  std::atomic_bool exit_loop { false }; //awful solution but i'm not fucking using QThread
-  QFuture<void> frame_loader;
-  QMutex mutex;
-  QWaitCondition frameAdded;
+  void finish_frame_load(QFutureWatcher<SpriteAnimation> *watcher,
+                         quint64 generation);
+  QPointer<QFutureWatcher<SpriteAnimation>> m_frame_watcher;
+  quint64 m_playback_generation = 0;
+  bool m_loading = false;
+  bool m_play_when_ready = false;
+  bool m_show_when_ready = false;
+  bool m_load_continuous = false;
+  int m_load_frame = 0;
 
 signals:
   void done();
@@ -168,7 +171,6 @@ protected slots:
   virtual void preanim_done();
   void shfx_timer_done();
   virtual void movie_ticker();
-  void onImageLoaded(const QImage& image);
 
   virtual void fadeout_finished();
   virtual void fadein_finished();
@@ -178,11 +180,36 @@ class BackgroundLayer : public AOLayer {
   Q_OBJECT
 public:
   BackgroundLayer(QWidget *p_parent, AOApplication *p_ao_app);
-  void load_image(QString p_filename);
+  // Returns true if a download was started (or is already in flight).
+  // The exact filenames come from positions.ini when available.
+  bool download_image(QString p_position, bool p_desk = false);
+  // Warms the background of an upcoming message without changing what is on
+  // screen; the swap happens in set_scene()'s load_image() when the message
+  // displays. Stays true while the downloaded image's animation metadata is
+  // still on its way as well.
+  bool prefetch_image(const QString &p_position, bool p_desk = false);
+
+  void load_image(QString p_position, bool p_desk = false);
+  bool hasPendingDownload() const { return m_pending.isWaiting(); }
 signals:
   void hide_void();
 protected slots:
   void fadein_finished() override; // overridden to send the courtroom a signal to hide the void element
+private:
+  // Ensures positions.ini is available before resolving a background.
+  // Returns true while the positions.ini download is started or in flight.
+  bool ensure_positions_ini(const QString &p_position, bool p_desk, bool present);
+  // Starts the first missing download for a position. present marks requests
+  // made to show the background now (load_image) instead of cache warm-ups.
+  bool request_position(const QString &p_position, bool p_desk, bool present);
+  // Reloads the pending position after its metadata arrived, but only when a
+  // display request is waiting for it.
+  void reload_if_presenting();
+  QString resolve_image(const VPath &path) const;
+  void on_webcache_file_downloaded(const QString &relativePath);
+  void on_webcache_download_failed(const QString &relativePath);
+
+  BackgroundPending m_pending;
 };
 
 class CharLayer : public AOLayer {
@@ -194,8 +221,19 @@ public:
                        // to loop this
   QString prefix = ""; // prefix, left blank if it's a preanim
 
+  // returns true if download is needed or not
+  bool download_image(QString p_filename, QString p_charname, bool p_is_preanim,
+                      bool p_reload_on_finish = true);
+  // Warms the first missing sprite candidate for one animation at the given
+  // priority without touching the layer's pending playback request. Warmed
+  // downloads fetch their .ini metadata like playback downloads, but never
+  // reload or restart playback.
+  bool prefetch_image(const QString &p_filename, const QString &p_charname,
+                      bool p_is_preanim, FetchPriority priority);
+
   void load_image(QString p_filename, QString p_charname, int p_duration, bool p_is_preanim);
-  void play(); // overloaded so we can play effects
+  void play() override; // overloaded so we can play effects
+  void start_playback(QString p_image) override;
 
   // networked frame fx string
   QStringList network_strings;
@@ -214,9 +252,20 @@ private:
   // used for effect loading
   QString m_char = "";
   QString m_emote = "";
+  QString m_request_filename;
+  QString m_request_char;
+  bool m_request_preanim = false;
+  bool m_reload_on_finish = true;
+  QSet<QString> m_pending_paths;
+  QSet<QString> m_prefetched_paths;
 
-  // overloaded for effects reasons
-  void start_playback(QString p_image);
+  // Returns a pending ticket for the first missing candidate of an animation,
+  // or an empty ticket when it is already available or has no candidate left.
+  AssetTicket request_sprite(const QString &p_filename,
+                             const QString &p_charname, bool p_is_preanim,
+                             FetchPriority priority);
+
+  void on_animation_ready() override;
 
   // Initialize the frame-specific effects from the char.ini
   void load_effects();
@@ -232,6 +281,8 @@ private:
 private slots:
   void preanim_done() override; // overridden so we don't accidentally cull characters
   void movie_ticker() override; // overridden so we can play effects
+  void on_webcache_file_downloaded(const QString &relativePath);
+  void on_webcache_download_failed(const QString &relativePath);
 
 signals:
   void shake();
@@ -243,7 +294,23 @@ class SplashLayer : public AOLayer {
   Q_OBJECT
 public:
   SplashLayer(QWidget *p_parent, AOApplication *p_ao_app);
+  // returns true if a webcache download was started. Set p_reload_on_finish to
+  // false when prefetching, so the image isn't played before the message that
+  // requested it is unpacked.
+  bool download_image(QString p_filename, QString p_charname, QString p_miscname,
+                      bool p_reload_on_finish = true);
   void load_image(QString p_filename, QString p_charname, QString p_miscname);
+
+private:
+  QString m_pending_filename;
+  QString m_pending_charname;
+  QString m_pending_miscname;
+  QString m_pending_path;
+  bool m_reload_on_finish = true;
+
+private slots:
+  void on_webcache_file_downloaded(const QString &relativePath);
+  void on_webcache_download_failed(const QString &relativePath);
 };
 
 class EffectLayer : public AOLayer {
@@ -258,6 +325,15 @@ class InterfaceLayer : public AOLayer {
 public:
   InterfaceLayer(QWidget *p_parent, AOApplication *p_ao_app);
   void load_image(QString p_filename, QString p_miscname);
+
+private:
+  QString m_pending_filename;
+  QString m_pending_miscname;
+  QString m_pending_path;
+
+private slots:
+  void on_webcache_file_downloaded(const QString &relativePath);
+  void on_webcache_download_failed(const QString &relativePath);
 };
 
 class StickerLayer : public AOLayer {

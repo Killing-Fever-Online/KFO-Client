@@ -20,6 +20,16 @@ find_package(LibArchive REQUIRED)
 
 qt_add_executable(Attorney_Online
   src/main.cpp
+  src/assetformats.h
+  src/assetlookupcache.h
+  src/assetpath.h
+  src/backgroundpending.h
+  src/backgroundpositions.h
+  src/charicondisplay.h
+  src/downloadscheduler.h
+  src/emotepage.h
+  src/inifilecache.h
+  src/pendingcharselection.h
   src/aoapplication.h
   src/archive_drop_handler.h
   src/archive_extractor.h
@@ -31,6 +41,8 @@ qt_add_executable(Attorney_Online
   src/aoemotepreview.h
   src/aoevidencebutton.h
   src/aoevidencedisplay.h
+  src/aoevidencepicker.h
+  src/evidenceimageutils.h
   src/aoevidencetextedit.h
   src/aographicsview.h
   src/aoimage.h
@@ -43,6 +55,7 @@ qt_add_executable(Attorney_Online
   src/chatlogpiece.h
   src/courtroom.h
   src/datatypes.h
+  src/directorylisting.h
   src/debug_functions.h
   src/demobookmark.h
   src/demoplayer.h
@@ -71,7 +84,21 @@ qt_add_executable(Attorney_Online
   src/widgets/edit_server_dialog.h
   src/widgets/moderator_dialog.h
   src/widgets/playerlistwidget.h
-src/aoapplication.cpp
+  src/webcache.h
+  src/webcacheworker.h
+  src/webcacheretry.h
+  src/spriteanimation.h
+  src/assetformats.cpp
+  src/assetlookupcache.cpp
+  src/assetpath.cpp
+  src/backgroundpending.cpp
+  src/backgroundpositions.cpp
+  src/charicondisplay.cpp
+  src/downloadscheduler.cpp
+  src/emotepage.cpp
+  src/inifilecache.cpp
+  src/pendingcharselection.cpp
+  src/aoapplication.cpp
   src/archive_drop_handler.cpp
   src/archive_extractor.cpp
   src/aoblipplayer.cpp
@@ -82,6 +109,7 @@ src/aoapplication.cpp
   src/aoemotepreview.cpp
   src/aoevidencebutton.cpp
   src/aoevidencedisplay.cpp
+  src/aoevidencepicker.cpp
   src/aoevidencetextedit.cpp
   src/aographicsview.cpp
   src/aoimage.cpp
@@ -125,6 +153,10 @@ src/aoapplication.cpp
   src/widgets/edit_server_dialog.cpp
   src/widgets/moderator_dialog.cpp
   src/widgets/playerlistwidget.cpp
+  src/webcache.cpp
+  src/webcacheworker.cpp
+  src/webcacheretry.cpp
+  src/spriteanimation.cpp
   resources.qrc
 )
 
@@ -158,6 +190,11 @@ if(WIN32)
     set(APP_ICON_RESOURCE_WINDOWS "${CMAKE_CURRENT_SOURCE_DIR}/resource/logo-client.rc")
     target_sources(Attorney_Online PRIVATE ${APP_ICON_RESOURCE_WINDOWS})
   endif()
+endif()
+
+include(CTest)
+if(BUILD_TESTING)
+  add_subdirectory(tests)
 endif()
 
 if(APPLE)

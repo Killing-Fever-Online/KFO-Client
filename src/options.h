@@ -299,14 +299,6 @@ public:
   bool stopTypingIcon() const;
   void setStopTypingIcon(bool value);
 
-  // If Asset Streaming (for Remote Characters) is enabled
-  bool assetStreaming() const;
-  void setAssetStreaming(bool value);
-
-  // If Image Streaming is enabled
-  bool imageStreaming() const;
-  void setImageStreaming(bool value);
-
   // If the buttons that open the GM/Player Screen are hidden or not
   bool menuBarLocked() const;
   void setMenuBarLocked(bool value);
@@ -318,6 +310,13 @@ public:
   // If crossfade is enabled
   bool crossfade() const;
   void setCrossfade(bool value);
+
+  // Webcache settings
+  bool webcacheEnabled() const;
+  void setWebcacheEnabled(bool value);
+
+  int webcacheExpiryHours() const;
+  void setWebcacheExpiryHours(int hours);
 
   // Default OOC autocompleter set
   QString defaultAutocompleterSet() const;

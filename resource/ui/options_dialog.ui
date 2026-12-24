@@ -438,22 +438,8 @@
                 </property>
                </widget>
               </item>
-              <item row="10" column="3">
-               <widget class="QCheckBox" name="image_streaming_cb">
-                <property name="text">
-                 <string/>
-                </property>
-               </widget>
-              </item>
               <item row="9" column="1">
                <widget class="QCheckBox" name="stop_typing_cb">
-                <property name="text">
-                 <string/>
-                </property>
-               </widget>
-              </item>
-              <item row="0" column="3">
-               <widget class="QCheckBox" name="customchat_cb">
                 <property name="text">
                  <string/>
                 </property>
@@ -572,16 +558,6 @@
                 </property>
                </widget>
               </item>
-              <item row="0" column="2">
-               <widget class="QLabel" name="customchat_lbl">
-                <property name="toolTip">
-                 <string>Turn this on to allow characters to define their own custom chat box designs.</string>
-                </property>
-                <property name="text">
-                 <string>Custom Chatboxes:</string>
-                </property>
-               </widget>
-              </item>
               <item row="3" column="1">
                <widget class="QCheckBox" name="colorlog_cb">
                 <property name="text">
@@ -660,13 +636,6 @@
                 </property>
                </widget>
               </item>
-              <item row="10" column="1">
-               <widget class="QCheckBox" name="asset_streaming_cb">
-                <property name="text">
-                 <string/>
-                </property>
-               </widget>
-              </item>
               <item row="4" column="2">
                <widget class="QLabel" name="sfx_on_idle_lbl">
                 <property name="toolTip">
@@ -687,16 +656,6 @@
                 </property>
                </widget>
               </item>
-              <item row="10" column="2">
-               <widget class="QLabel" name="image_streaming_lbl">
-                <property name="toolTip">
-                 <string>Unused. Disables remote images from showing in your IC.</string>
-                </property>
-                <property name="text">
-                 <string>Image Streaming:</string>
-                </property>
-               </widget>
-              </item>
               <item row="9" column="0">
                <widget class="QLabel" name="stop_typing_lbl">
                 <property name="toolTip">
@@ -707,13 +666,67 @@
                 </property>
                </widget>
               </item>
-              <item row="10" column="0">
-               <widget class="QLabel" name="asset_streaming_lbl">
+              <item row="12" column="0">
+               <widget class="QLabel" name="webcache_enabled_lbl">
                 <property name="toolTip">
-                 <string>Allows Asset Streaming, mostly for characters.</string>
+                 <string>Download and cache assets from the server's ASS URL. Disable to ignore the ASS URL and use only local base and mount assets.</string>
                 </property>
                 <property name="text">
                  <string>Asset Streaming:</string>
+                </property>
+               </widget>
+              </item>
+              <item row="12" column="1">
+               <widget class="QCheckBox" name="webcache_enabled_cb">
+                <property name="text">
+                 <string/>
+                </property>
+               </widget>
+              </item>
+              <item row="12" column="2">
+               <widget class="QLabel" name="webcache_expiry_lbl">
+                <property name="toolTip">
+                 <string>How many hours before cached files are re-downloaded.</string>
+                </property>
+                <property name="text">
+                 <string>Cache Expiry (hours):</string>
+                </property>
+               </widget>
+              </item>
+              <item row="12" column="3">
+               <widget class="QSpinBox" name="webcache_expiry_spinbox">
+                <property name="minimum">
+                 <number>0</number>
+                </property>
+                <property name="maximum">
+                 <number>8760</number>
+                </property>
+                <property name="value">
+                 <number>168</number>
+                </property>
+               </widget>
+              </item>
+              <item row="13" column="0">
+               <widget class="QPushButton" name="webcache_clear">
+                <property name="text">
+                 <string>Clear Cache</string>
+                </property>
+               </widget>
+              </item>
+              <item row="13" column="1" colspan="3">
+               <widget class="QLabel" name="webcache_size_label">
+                <property name="text">
+                 <string/>
+                </property>
+               </widget>
+              </item>
+              <item row="14" column="0" colspan="4">
+               <widget class="QCheckBox" name="customchat_cb">
+                <property name="toolTip">
+                 <string>Lets characters use their own chat box designs, whether installed locally or streamed from the server's ASS URL. When disabled, custom chatboxes are neither used nor fetched.</string>
+                </property>
+                <property name="text">
+                 <string>Custom Chatboxes</string>
                 </property>
                </widget>
               </item>
