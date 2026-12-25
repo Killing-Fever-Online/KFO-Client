@@ -407,7 +407,7 @@
               <item row="11" column="0">
                <widget class="QLabel" name="auto_updates_lbl">
                 <property name="toolTip">
-                 <string>Whether to enable automatic updates for the program.</string>
+                 <string>Automatically check GitHub for new releases when the client starts.</string>
                 </property>
                 <property name="text">
                  <string>Automatic Updates:</string>
@@ -633,6 +633,13 @@
                <widget class="QCheckBox" name="auto_updates_cb">
                 <property name="text">
                  <string/>
+                </property>
+               </widget>
+              </item>
+              <item row="11" column="2" colspan="2">
+               <widget class="QPushButton" name="check_updates_button">
+                <property name="text">
+                 <string>Check Now</string>
                 </property>
                </widget>
               </item>

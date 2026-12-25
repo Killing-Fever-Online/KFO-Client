@@ -303,7 +303,7 @@ public:
   bool menuBarLocked() const;
   void setMenuBarLocked(bool value);
 
-  // Whether to enable automatic updating of the program or not
+  // Whether to check GitHub for new releases automatically on startup
   bool autoUpdates() const;
   void setAutoUpdates(bool value);
 

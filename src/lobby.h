@@ -9,7 +9,9 @@ class QTreeWidget;
 class QTreeWidgetItem;
 
 #include <QMainWindow>
+#include <QPointer>
 #include "networkmanager.h"
+#include "updatechecker.h"
 #include "file_functions.h"
 #include <QProcess>
 
@@ -18,6 +20,7 @@ class QTreeWidgetItem;
 #endif
 
 class AOApplication;
+class AOOptionsDialog;
 
 class Lobby : public QMainWindow {
   Q_OBJECT
@@ -42,13 +45,24 @@ private:
   void update_server_pins();
   void set_favorite_button_state(bool favorited);
   void get_motd();
-  void check_for_updates();
   void reset_selection();
   bool connect_to_selected_server();
   QString demo_path_for_item(QTreeWidgetItem *item) const;
   bool activate_demo_path(const QString &filepath);
   bool activate_selected_demo();
   bool start_demo_connection();
+
+  UpdateChecker *m_update_checker = nullptr;
+  QPointer<AOOptionsDialog> m_options_dialog;
+  bool m_manual_update_check = false;
+
+  bool is_prerelease_build() const;
+  void start_automatic_update_check();
+  void check_for_updates_manually();
+  void on_update_check_finished(UpdateChecker::Result result,
+                                const AppRelease &release);
+  void show_update_available(const AppRelease &release, QWidget *parent,
+                             AOOptionsDialog *options_dialog);
 
   int last_index = -1;
   bool join_after_connect = false;
