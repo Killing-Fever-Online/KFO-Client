@@ -45,6 +45,8 @@ public:
                            int initial_tab = 0);
   void addCharacterRow(QString characterName, QString downloadLink);
   void removeCharacterRow(QString characterName);
+  void setAutoUpdatesChecked(bool checked);
+  void setUpdateCheckInProgress(bool checking);
 
 private:
   AOApplication *ao_app;
@@ -94,6 +96,8 @@ private:
   QCheckBox *ui_stop_typing_cb;
   QCheckBox *ui_menu_bar_visible_btn_cb;
   QCheckBox *ui_crossfade_cb;
+  QCheckBox *ui_auto_updates_cb;
+  QPushButton *ui_check_updates_button;
 
   // Webcache settings
   QCheckBox *ui_webcache_enabled_cb;
@@ -207,6 +211,7 @@ private:
 
 signals:
   void reloadThemeRequest();
+  void checkForUpdatesRequested();
 
 private slots:
   void savePressed();

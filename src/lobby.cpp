@@ -1,10 +1,13 @@
 #include "lobby.h"
 
 #include "aoapplication.h"
+#include "appinfo.h"
 #include "aotextarea.h"
+#include "buildinfo.h"
 #include "demoserver.h"
 #include "networkmanager.h"
 #include "widgets/add_server_dialog.h"
+#include "widgets/aooptionsdialog.h"
 #include "widgets/direct_connect_dialog.h"
 #include "widgets/edit_server_dialog.h"
 
@@ -14,10 +17,10 @@
 #include <QPushButton>
 #include <QSet>
 #include <QTreeWidget>
-#include <QVersionNumber>
 #include <QDesktopServices>
-#include <QJsonDocument>
 #include <QMessageBox>
+#include <QTimer>
+#include <QUrl>
 
 #include <QUiLoader>
 #include <qheaderview.h>
@@ -75,7 +78,6 @@ int favorite_index_for_server(const server_type &server)
   list_favorites();                                                            \
   list_demos();                                                                \
   get_motd();                                                                  \
-  check_for_updates();                                                         \
   reset_selection();
 
 Lobby::Lobby(AOApplication *p_ao_app, NetworkManager *p_net_manager)
@@ -84,13 +86,13 @@ Lobby::Lobby(AOApplication *p_ao_app, NetworkManager *p_net_manager)
   ao_app = p_ao_app;
   net_manager = p_net_manager;
 
-  if (Options::getInstance().autoUpdates()) {
-    // no auto updates for you
-    // TODO: deprecate the option
-  }
-
   loadUI();
   COMBO_RELOAD()
+
+  m_update_checker = new UpdateChecker(this);
+  connect(m_update_checker, &UpdateChecker::finished, this,
+          &Lobby::on_update_check_finished);
+  QTimer::singleShot(0, this, &Lobby::start_automatic_update_check);
 }
 
 void Lobby::on_tab_changed(int index)
@@ -391,13 +393,23 @@ void Lobby::on_remove_from_fav_released()
 
 void Lobby::on_about_clicked()
 {
+  const QString repoUrl = QLatin1String(AppInfo::kRepositoryUrl);
+  const QString commitHash = QString::fromLatin1(BuildInfo::kCommit);
+  const QString commitDisplay =
+      commitHash == QLatin1String("unknown")
+          ? tr("Unknown")
+          : QStringLiteral("<a href='%1/commit/%2'>%3</a>")
+                .arg(repoUrl, commitHash, commitHash);
+  const QString buildLine =
+      tr("Commit: %1<br>Build: %2")
+          .arg(commitDisplay, QString::fromLatin1(BuildInfo::kDescribe));
   const bool hasApng = QImageReader::supportedImageFormats().contains("apng");
   QString msg =
       tr(
          "<h2>Killing Fever Online: %1</h2>"
          "<p><b>Source code:</b> "
-         "<a href='https://github.com/Killing-Fever-Online/KFO-Client'>"
-         "https://github.com/Killing-Fever-Online/KFO-Client</a>"
+         "<a href='%5'>"
+         "%5</a>"
          "<p><b>Major Development:</b><br>"
          "Crystalwarrior, SyntaxNyah, EstatoDeviato"
          "<p><b>Special thanks:</b><br>"
@@ -440,12 +452,14 @@ void Lobby::on_about_clicked()
          "licenses apply. All other assets are the property of their "
          "respective owners."
          "<p>Running on Qt version %2 with the BASS audio engine.<br>"
-         "APNG plugin loaded: %3"
+         "APNG plugin loaded: %3<br>"
+         "%6"
          "<p>Built on %4")
           .arg(ao_app->get_version_string())
           .arg(QLatin1String(QT_VERSION_STR))
           .arg(hasApng ? tr("Yes") : tr("No"))
-          .arg(QLatin1String(__DATE__));
+          .arg(QLatin1String(__DATE__))
+          .arg(repoUrl, buildLine);
   QMessageBox::about(this, tr("About"), msg);
 }
 
@@ -665,7 +679,11 @@ void Lobby::onSettingsRequested()
   AOOptionsDialog options(nullptr, ao_app, 0);
   connect(&options, &AOOptionsDialog::reloadThemeRequest, this,
           &Lobby::onReloadThemeRequested);
+  connect(&options, &AOOptionsDialog::checkForUpdatesRequested, this,
+          &Lobby::check_for_updates_manually);
+  m_options_dialog = &options;
   options.exec();
+  m_options_dialog = nullptr;
   QPointer<Lobby> lobby(this);
   net_manager->get_server_list([lobby]() {
     if (lobby)
@@ -793,91 +811,117 @@ void Lobby::get_motd()
   });
 }
 
-void Lobby::check_for_updates()
+bool Lobby::is_prerelease_build() const
 {
-/*   net_manager->request_document(
-      MSDocumentType::ClientVersion, [this](QString version_json) {
-        ui_motd_text->setText(version_json);
-        const QVersionNumber current_version = QVersionNumber::fromString(ao_app->VERSION);
-        int new_RC;
-        int current_RC;
+  const QString status = ao_app->get_version_status().trimmed();
+  return !status.isEmpty() &&
+         status.compare(QStringLiteral("Release"), Qt::CaseInsensitive) != 0 &&
+         status.compare(QStringLiteral("Final"), Qt::CaseInsensitive) != 0;
+}
 
-        // Parse the JSON response
-        QJsonDocument doc = QJsonDocument::fromJson(version_json.toUtf8());
-        if (!doc.isNull() && doc.isObject()) {
-          QJsonObject root = doc.object();
+void Lobby::start_automatic_update_check()
+{
+  if (!Options::getInstance().autoUpdates()) {
+    return;
+  }
+  m_manual_update_check = false;
+  m_update_checker->check(is_prerelease_build());
+}
 
-          // We extract version information from the JSON
-          QVersionNumber update_version = QVersionNumber::fromString(root["Version"].toString());
-          QString update_generation = root["Generation"].toString();
-          QString update_status = root["Status"].toString();
-          QString update_hotfix = root["Hotfix"].toString();
-          int hotfixValue = update_hotfix.toInt();
-          QString update_description = root["Description"].toString();
+void Lobby::check_for_updates_manually()
+{
+  if (m_options_dialog) {
+    m_options_dialog->setUpdateCheckInProgress(true);
+  }
+  m_manual_update_check = true;
+  m_update_checker->check(is_prerelease_build());
+}
 
-          if (update_status.startsWith("RC")) {
-            new_RC = update_status.mid(2).toInt();
-            if (ao_app->STATUS != "Final") {
-              current_RC = ao_app->STATUS.mid(2).toInt();
-            }
-          }
-          // ui_motd_text->setText("New update: " + update_generation + " " + update_status + " " + update_hotfix + " " + update_description);
-          if (update_version > current_version || (update_status != ao_app->STATUS || new_RC > current_RC) || hotfixValue > ao_app->HOTFIX) {
-              // QString message = tr("%1 %2 %3\nDescription: %4\nDo you want to update?")
-              //                      .arg(update_generation)
-              //                      .arg(update_version.toString())
-              //                      .arg(update_status)
-              //                      .arg(update_description);
-  
-              QMessageBox msgBox;
-              
-              QString htmlText = R"(
-              <p style="-qt-block-indent: 0; text-indent: 0px; margin: 12px 0px 12px 0px;" align="center"><strong><span style="font-family: 'Verdana,Geneva,sans-serif'; font-size: 18pt;"
-              >A</span><span style="font-family: 'Verdana,Geneva,sans-serif'; font-size: 14pt;">ttorney</span> <span style="font-family: 'Verdana,Geneva,sans-serif'; font-size: 18pt;"
-              >O</span><span style="font-family: 'Verdana,Geneva,sans-serif'; font-size: 14pt;">nline</span> <span style="font-family: 'Verdana,Geneva,sans-serif'; font-size: 18pt; color: #fac51c;"
-              >G</span><span style="font-family: 'Verdana,Geneva,sans-serif'; font-size: 14pt; color: #fac51c;">olden</span></strong><span style="font-family: 'Verdana,Geneva,sans-serif';
-              font-size: 16pt; font-weight: 600;"><br /></span><span style="font-size: 11pt;">
-              A new update has released!
-              </span></p>
-              <p style="-qt-block-indent: 0; text-indent: 0px; margin: 12px 0px 12px 0px;" align="center"><span style="font-family: 'Verdana,Geneva,sans-serif'; font-size: 14pt;">
-              %1 %2 %3
-              </span></p>
-              <hr />
-              <p style="-qt-block-indent: 0; text-indent: 0px; margin: 12px 0px 12px 0px;" align="center"><span style="font-family: 'Verdana,Geneva,sans-serif'; font-size: 14pt; font-weight: 600;">
-              What's New?
-              </span></p>
-              <p style="-qt-block-indent: 0; text-indent: 0px; margin: 12px 0px 12px 0px;" align="center"><span style="font-size: 11pt;">
-              %4
-              </span></p>
-              )";
-            
-              QString formattedHtmlText = QString(htmlText).arg(update_generation).arg(update_version.toString()).arg(update_status).arg(update_description);
+void Lobby::on_update_check_finished(UpdateChecker::Result result,
+                                     const AppRelease &release)
+{
+  const bool manual = m_manual_update_check;
+  m_manual_update_check = false;
 
-              msgBox.setTextFormat(Qt::RichText);
-              msgBox.setText(formattedHtmlText);
-              msgBox.setStyleSheet("QLabel { min-width: 400px; }"
-                                   "QMessageBox { border: 4px double #c5ac66; padding: 4px; background-color: rgb(8, 9, 13); color:white; } "
-                                   "QPushButton { background-color: black; color: rgb(230, 230, 230); border: 1px solid white; margin: 2px; padding: 3px; text-align: center; } "
-                                   "QPushButton:hover { background-color: rgb(17, 17, 17); color: white; } "
-                                   "QPushButton:pressed { background-color: rgb(30, 30, 30); color: white; }");
+  QPointer<AOOptionsDialog> dialog = m_options_dialog;
+  if (dialog) {
+    dialog->setUpdateCheckInProgress(false);
+  }
 
-              // msgBox.setIcon(QMessageBox::Information);
-              QPushButton* btn1 = msgBox.addButton(tr("Windows"), QMessageBox::AcceptRole);
-              QPushButton* btn2 = msgBox.addButton(tr("Linux"), QMessageBox::AcceptRole);
-              QPushButton* btn3 = msgBox.addButton(tr("MacOS"), QMessageBox::AcceptRole);
-              msgBox.addButton(tr("Cancel"), QMessageBox::RejectRole);
-  
-              msgBox.exec();
-              if (msgBox.clickedButton() == btn1) {
-                QDesktopServices::openUrl(QUrl(root["Windows"].toString()));
-              } else if (msgBox.clickedButton() == btn2) {
-                QDesktopServices::openUrl(QUrl(root["Linux"].toString()));
-              } else if (msgBox.clickedButton() == btn3) {
-                QDesktopServices::openUrl(QUrl(root["MacOS"].toString()));
-              }
-          }
-        }
-      }); */
+  // An automatic check may have started before the user disabled the setting.
+  if (!manual && !Options::getInstance().autoUpdates()) {
+    return;
+  }
+
+  QWidget *parent = dialog ? static_cast<QWidget *>(dialog.data()) : this;
+
+  if (result == UpdateChecker::Result::UpdateAvailable) {
+    show_update_available(release, parent, dialog.data());
+    return;
+  }
+
+  if (!manual) {
+    return;
+  }
+
+  if (result == UpdateChecker::Result::UpToDate) {
+    QMessageBox::information(parent, tr("No Updates"),
+                             tr("Killing Fever Online is up to date."));
+  } else {
+    QMessageBox::warning(
+        parent, tr("Update Check Failed"),
+        tr("Could not check for updates. Please try again later."));
+  }
+}
+
+void Lobby::show_update_available(const AppRelease &release, QWidget *parent,
+                                  AOOptionsDialog *options_dialog)
+{
+  const QString currentBuild =
+      QStringLiteral("%1 (%2)")
+          .arg(ao_app->get_version_string(),
+               QString::fromLatin1(BuildInfo::kDescribe));
+  const QString releaseName =
+      release.title.isEmpty()
+          ? release.tagName
+          : tr("%1 (%2)").arg(release.title, release.tagName);
+
+  QMessageBox box(parent);
+  box.setIcon(QMessageBox::Information);
+  box.setWindowTitle(tr("Update Available"));
+  box.setTextFormat(Qt::PlainText);
+  box.setText(tr("A new version of Killing Fever Online is available.\n\n"
+                 "Current build: %1\nLatest release: %2")
+                  .arg(currentBuild, releaseName));
+  box.setInformativeText(tr("Open the release page to download the latest build."));
+
+  QPushButton *download =
+      box.addButton(tr("Download"), QMessageBox::AcceptRole);
+  QPushButton *disable = box.addButton(tr("Disable automatic updates"),
+                                       QMessageBox::ActionRole);
+  QPushButton *later = box.addButton(tr("Not Now"), QMessageBox::RejectRole);
+  box.setDefaultButton(download);
+  box.setEscapeButton(later);
+  box.exec();
+
+  if (box.clickedButton() == download) {
+    const QString encodedTag =
+        QString::fromLatin1(QUrl::toPercentEncoding(release.tagName));
+    const QUrl releaseUrl(
+        QStringLiteral("%1/releases/tag/%2")
+            .arg(QLatin1String(AppInfo::kRepositoryUrl), encodedTag));
+    QDesktopServices::openUrl(releaseUrl);
+  } else if (box.clickedButton() == disable) {
+    Options::getInstance().setAutoUpdates(false);
+    if (options_dialog) {
+      options_dialog->setAutoUpdatesChecked(false);
+    }
+    QMessageBox::information(
+        parent, tr("Automatic Updates Disabled"),
+        tr("Automatic update checks are now disabled.\n\n"
+           "You can turn them back on in Settings -> Gameplay -> Automatic Updates.\n"
+           "You can also check for updates at any time with the 'Check Now' option in the settings."));
+  }
 }
 
 void Lobby::set_player_count(int players_online, int max_players)

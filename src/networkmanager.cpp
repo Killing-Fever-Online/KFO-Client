@@ -258,24 +258,14 @@ void NetworkManager::request_document(MSDocumentType document_type,
   const QMap<MSDocumentType, QString> endpoints {
     // I have to balance an evil with a good
     { MSDocumentType::PrivacyPolicy, "/privacy" },
-    { MSDocumentType::Motd, "/motd" },
-    { MSDocumentType::ClientVersion, "/version" }
+    { MSDocumentType::Motd, "/motd" }
   };
 
   const QString &endpoint = endpoints[document_type];
-  QUrl url;
-  if (document_type == MSDocumentType::ClientVersion) {
-    url = QUrl("https://file.garden/YEp8caMz-xKjrHSj/Attorney%20Online%20Golden%20Releases/current_version.json");
-  } else {
-    url = QUrl(ms_baseurl + endpoint);
-  }
+  const QUrl url(ms_baseurl + endpoint);
 
   QNetworkRequest req(url);
-  if (document_type != MSDocumentType::ClientVersion) {
-    req.setRawHeader("User-Agent", get_user_agent().toUtf8());
-  } else {
-    req.setRawHeader("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Safari/537.36");
-  }
+  req.setRawHeader("User-Agent", get_user_agent().toUtf8());
   
   QString language =
       Options::getInstance().language();

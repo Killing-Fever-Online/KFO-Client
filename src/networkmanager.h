@@ -16,8 +16,7 @@
 
 enum MSDocumentType {
   PrivacyPolicy,
-  Motd,
-  ClientVersion
+  Motd
 };
 
 class NetworkManager : public QObject {

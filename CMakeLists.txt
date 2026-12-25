@@ -31,6 +31,7 @@ qt_add_executable(Attorney_Online
   src/inifilecache.h
   src/pendingcharselection.h
   src/aoapplication.h
+  src/appinfo.h
   src/archive_drop_handler.h
   src/archive_extractor.h
   src/aoblipplayer.h
@@ -75,6 +76,7 @@ qt_add_executable(Attorney_Online
   src/package_metadata.h
   src/scrolltext.h
   src/text_file_functions.h
+  src/updatechecker.h
   src/interfaces/server_dialog.h
   src/video/videoscreen.h
   src/widgets/add_server_dialog.h
@@ -145,6 +147,7 @@ qt_add_executable(Attorney_Online
   src/path_functions.cpp
   src/scrolltext.cpp
   src/text_file_functions.cpp
+  src/updatechecker.cpp
   src/video/videoscreen.cpp
   src/widgets/add_server_dialog.cpp
   src/widgets/aooptionsdialog.cpp
@@ -160,7 +163,21 @@ qt_add_executable(Attorney_Online
   resources.qrc
 )
 
-target_include_directories(Attorney_Online PRIVATE src lib)
+set(KFO_GENERATED_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
+set(KFO_BUILD_INFO_HEADER "${KFO_GENERATED_DIR}/buildinfo.h")
+add_custom_target(kfo_build_info
+  COMMAND "${CMAKE_COMMAND}" -E make_directory "${KFO_GENERATED_DIR}"
+  COMMAND "${CMAKE_COMMAND}"
+    "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
+    "-DOUTPUT_FILE=${KFO_BUILD_INFO_HEADER}"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/generate_build_info.cmake"
+  BYPRODUCTS "${KFO_BUILD_INFO_HEADER}"
+  COMMENT "Generating build identity"
+  VERBATIM
+)
+add_dependencies(Attorney_Online kfo_build_info)
+
+target_include_directories(Attorney_Online PRIVATE src lib "${KFO_GENERATED_DIR}")
 target_link_directories(Attorney_Online PRIVATE lib)
 target_link_libraries(Attorney_Online PRIVATE
   Qt${QT_VERSION_MAJOR}::Core

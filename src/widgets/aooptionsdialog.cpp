@@ -267,6 +267,22 @@ AOOptionsDialog::AOOptionsDialog(QDialog *parent, AOApplication *p_ao_app, int i
   ui_settings_tabs->setCurrentIndex(initial_tab);
 }
 
+void AOOptionsDialog::setAutoUpdatesChecked(bool checked)
+{
+  if (ui_auto_updates_cb) {
+    ui_auto_updates_cb->setChecked(checked);
+  }
+}
+
+void AOOptionsDialog::setUpdateCheckInProgress(bool checking)
+{
+  if (!ui_check_updates_button) {
+    return;
+  }
+  ui_check_updates_button->setEnabled(!checking);
+  ui_check_updates_button->setText(checking ? tr("Checking...") : tr("Check Now"));
+}
+
 void AOOptionsDialog::populateAudioDevices()
 {
   ui_audio_device_combobox->clear();
@@ -773,9 +789,15 @@ void AOOptionsDialog::setupUI()
   registerOption<QCheckBox, bool>("menu_bar_visible_btn_cb",
                                   &Options::menuBarLocked,
                                   &Options::setMenuBarLocked);
+  FROM_UI(QCheckBox, auto_updates_cb)
+  FROM_UI(QPushButton, check_updates_button)
   registerOption<QCheckBox, bool>("auto_updates_cb",
                                   &Options::autoUpdates,
                                   &Options::setAutoUpdates);
+  connect(ui_check_updates_button, &QPushButton::clicked, this, [this] {
+    setUpdateCheckInProgress(true);
+    emit checkForUpdatesRequested();
+  });
 
   // Webcache settings
   FROM_UI(QCheckBox, webcache_enabled_cb)
