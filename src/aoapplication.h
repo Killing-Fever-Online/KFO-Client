@@ -445,7 +445,7 @@ public:
 
 private:
   const QString GENERATION = "KFO";
-  const QString VERSION_STATUS = "Beta 9"; // Release, RC, Beta
+  const QString VERSION_STATUS = "Nonary Ultra"; // Release, RC, Beta
   const int RELEASE = 2;
   const int MAJOR_VERSION = 10;
   const int MINOR_VERSION = 1;
