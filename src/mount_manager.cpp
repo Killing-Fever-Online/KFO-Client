@@ -18,6 +18,7 @@
 
 namespace {
 constexpr int kScanDebounceMs = 200;
+const QString kDisabledPrefix = QStringLiteral("#disabled ");
 }
 
 MountManager::MountManager(QObject *parent) : QObject(parent)
@@ -37,13 +38,15 @@ void MountManager::initialize()
   m_mountsFilePath = QDir(m_packagesPath).filePath("mounts.txt");
 
   const bool fileExists = QFileInfo::exists(m_mountsFilePath);
-  QStringList loaded;
+  QList<MountEntry> loaded;
   const bool readOk = fileExists && readMountsFile(loaded);
 
   if (!readOk) {
     // Since we don't have a mounts file yet, create one from the
     // legacy config.ini mounts.
-    loaded = Options::getInstance().legacyMountPaths();
+    for (const QString &entry : Options::getInstance().legacyMountPaths()) {
+      loaded.append({entry, true});
+    }
   }
 
   m_entries = sanitizedEntries(loaded);
@@ -55,15 +58,29 @@ void MountManager::initialize()
   refreshWatchPath();
 }
 
-QStringList MountManager::entries() const { return m_entries; }
+QList<MountEntry> MountManager::mountEntries() const { return m_entries; }
+
+QStringList MountManager::entries() const
+{
+  QStringList enabledEntries;
+  enabledEntries.reserve(m_entries.size());
+  for (const MountEntry &entry : m_entries) {
+    if (entry.enabled) {
+      enabledEntries.append(entry.entry);
+    }
+  }
+  return enabledEntries;
+}
 
 QStringList MountManager::resolvedMountPaths() const
 {
   if (!m_resolvedPathsValid) {
     m_resolvedPathsCache.clear();
     m_resolvedPathsCache.reserve(m_entries.size());
-    for (const QString &entry : m_entries) {
-      m_resolvedPathsCache.append(resolveEntry(entry));
+    for (const MountEntry &entry : m_entries) {
+      if (entry.enabled) {
+        m_resolvedPathsCache.append(resolveEntry(entry.entry));
+      }
     }
     m_resolvedPathsValid = true;
   }
@@ -105,8 +122,8 @@ bool MountManager::containsEntry(const QString &entry) const
     return false;
   }
   const QString key = dedupeKey(normalized);
-  for (const QString &existing : m_entries) {
-    if (dedupeKey(existing) == key) {
+  for (const MountEntry &existing : m_entries) {
+    if (dedupeKey(existing.entry) == key) {
       return true;
     }
   }
@@ -145,12 +162,13 @@ QString MountManager::dedupeKey(const QString &entry)
   return key;
 }
 
-QStringList MountManager::sanitizedEntries(const QStringList &entries) const
+QList<MountEntry>
+MountManager::sanitizedEntries(const QList<MountEntry> &entries) const
 {
-  QStringList result;
+  QList<MountEntry> result;
   QSet<QString> seen;
-  for (const QString &raw : entries) {
-    const QString entry = normalizedEntry(raw);
+  for (const MountEntry &raw : entries) {
+    const QString entry = normalizedEntry(raw.entry);
     if (entry.isEmpty()) {
       continue;
     }
@@ -159,7 +177,9 @@ QStringList MountManager::sanitizedEntries(const QStringList &entries) const
       continue;
     }
     seen.insert(key);
-    result.append(entry);
+    // Only packages can be disabled; external folders are just unmounted.
+    const bool enabled = raw.enabled || !isPackageEntry(entry);
+    result.append({entry, enabled});
   }
   return result;
 }
@@ -196,9 +216,9 @@ QString MountManager::entryForPath(const QString &path) const
   return absolute;
 }
 
-bool MountManager::setEntries(const QStringList &entries)
+bool MountManager::setMountEntries(const QList<MountEntry> &entries)
 {
-  const QStringList sanitized = sanitizedEntries(entries);
+  const QList<MountEntry> sanitized = sanitizedEntries(entries);
   if (sanitized == m_entries) {
     return false;
   }
@@ -210,6 +230,39 @@ bool MountManager::setEntries(const QStringList &entries)
   }
   emit changed();
   return true;
+}
+
+bool MountManager::setEntries(const QStringList &entries)
+{
+  QList<MountEntry> mountEntries;
+  mountEntries.reserve(entries.size());
+  for (const QString &entry : entries) {
+    mountEntries.append({entry, true});
+  }
+  return setMountEntries(mountEntries);
+}
+
+bool MountManager::setPackageEnabled(const QString &entry, bool enabled)
+{
+  const QString normalized = normalizedEntry(entry);
+  if (!isPackageEntry(normalized)) {
+    return false;
+  }
+
+  const QString key = dedupeKey(normalized);
+  for (MountEntry &existing : m_entries) {
+    if (dedupeKey(existing.entry) != key || existing.enabled == enabled) {
+      continue;
+    }
+    existing.enabled = enabled;
+    m_resolvedPathsValid = false;
+    if (!writeMountsFile(m_entries)) {
+      qWarning() << "Unable to write mount order to" << m_mountsFilePath;
+    }
+    emit changed();
+    return true;
+  }
+  return false;
 }
 
 QString MountManager::packagesPath() const { return m_packagesPath; }
@@ -224,7 +277,7 @@ void MountManager::rescanNow()
   scanPackages(false);
 }
 
-bool MountManager::readMountsFile(QStringList &entries) const
+bool MountManager::readMountsFile(QList<MountEntry> &entries) const
 {
   QFile file(m_mountsFilePath);
   if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
@@ -239,15 +292,27 @@ bool MountManager::readMountsFile(QStringList &entries) const
   entries.clear();
   while (!in.atEnd()) {
     const QString line = in.readLine();
-    const QString entry = normalizedEntry(line);
-    if (!entry.isEmpty()) {
-      entries.append(entry);
+    const QString trimmed = line.trimmed();
+    bool enabled = true;
+    QString raw = line;
+    if (trimmed.startsWith(kDisabledPrefix)) {
+      enabled = false;
+      raw = trimmed.mid(kDisabledPrefix.size());
     }
+
+    const QString entry = normalizedEntry(raw);
+    if (entry.isEmpty()) {
+      continue;
+    }
+    if (!enabled && !isPackageEntry(entry)) {
+      continue;
+    }
+    entries.append({entry, enabled});
   }
   return true;
 }
 
-bool MountManager::writeMountsFile(const QStringList &entries) const
+bool MountManager::writeMountsFile(const QList<MountEntry> &entries) const
 {
   QSaveFile file(m_mountsFilePath);
   if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
@@ -258,8 +323,13 @@ bool MountManager::writeMountsFile(const QStringList &entries) const
 #if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
   out.setCodec("UTF-8");
 #endif
-  for (const QString &entry : entries) {
-    out << entry << '\n';
+  for (const MountEntry &entry : entries) {
+    if (!entry.enabled && isPackageEntry(entry.entry)) {
+      out << kDisabledPrefix << entry.entry << '\n';
+    }
+    else {
+      out << entry.entry << '\n';
+    }
   }
   return file.commit();
 }
@@ -270,14 +340,14 @@ bool MountManager::scanPackages(bool forceWrite)
     QDir().mkpath(m_packagesPath);
   }
 
-  const QStringList previous = m_entries;
-  QStringList updated;
+  const QList<MountEntry> previous = m_entries;
+  QList<MountEntry> updated;
   QSet<QString> presentPackages;
 
-  for (const QString &entry : m_entries) {
-    const QString packageName = packageNameFromEntry(entry);
+  for (const MountEntry &mountEntry : m_entries) {
+    const QString packageName = packageNameFromEntry(mountEntry.entry);
     if (packageName.isEmpty()) {
-      updated.append(entry);
+      updated.append(mountEntry);
       continue;
     }
 
@@ -286,7 +356,7 @@ bool MountManager::scanPackages(bool forceWrite)
     }
 
     if (QFileInfo(QDir(m_packagesPath).filePath(packageName)).isDir()) {
-      updated.append(entry);
+      updated.append(mountEntry);
 #ifdef Q_OS_WIN
       presentPackages.insert(packageName.toLower());
 #else
@@ -320,7 +390,7 @@ bool MountManager::scanPackages(bool forceWrite)
     if (presentPackages.contains(key)) {
       continue;
     }
-    updated.append(QStringLiteral("packages/") + name);
+    updated.append({QStringLiteral("packages/") + name, true});
     presentPackages.insert(key);
   }
 
