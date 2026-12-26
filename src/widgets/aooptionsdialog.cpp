@@ -1029,8 +1029,9 @@ void AOOptionsDialog::setupUI()
     MountManager *manager = ao_app != nullptr ? ao_app->mounts() : nullptr;
     const QString entry = item->data(Qt::UserRole).toString();
     if (manager != nullptr && manager->isPackageEntry(entry)) {
-      const bool disabled = item->data(kMountDisabledRole).toBool();
-      setMountItemEnabled(item, !disabled);
+      const bool currentlyDisabled = item->data(kMountDisabledRole).toBool();
+      // A currently disabled package gets enabled, and vice versa.
+      setMountItemEnabled(item, currentlyDisabled);
       emit ui_mount_list->itemSelectionChanged();
       asset_cache_dirty = true;
       return;
