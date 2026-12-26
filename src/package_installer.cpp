@@ -758,6 +758,12 @@ void PackageInstaller::installArchives(const QStringList &archivePaths,
         continue;
       }
 
+      // Replacing an installed package re-enables it, even if it was disabled.
+      if (replace) {
+        m_mounts->setPackageEnabled(QStringLiteral("packages/") + targetName,
+                                    true);
+      }
+
       installedPackages.append(targetName);
     }
   }

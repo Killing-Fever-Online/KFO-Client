@@ -7,13 +7,25 @@
 
 class QFileSystemWatcher;
 
+struct MountEntry {
+  QString entry;
+  bool enabled = true;
+
+  bool operator==(const MountEntry &other) const
+  {
+    return entry == other.entry && enabled == other.enabled;
+  }
+};
+
 /**
  * @brief Owns the ordered list of mounted asset roots.
  *
  * The order lives in packages/mounts.txt, next to the packages folder. Each
  * non-empty line is one mount, top-to-bottom. Entries beginning with
  * "packages/" are discovered package folders; everything else is an external
- * mount. The implicit base/ mount is not stored here.
+ * mount. Disabled packages are stored in place as "#disabled packages/<name>"
+ * so old clients skip them as comments and re-enabling keeps their priority.
+ * The implicit base/ mount is not stored here.
  */
 class MountManager : public QObject {
   Q_OBJECT
@@ -25,12 +37,15 @@ public:
   /// for packages, and starts watching the packages folder.
   void initialize();
 
-  /// Stored entries in priority order (relative package paths and external
-  /// paths), exactly as written to mounts.txt.
+  /// Stored entries in priority order, including disabled packages.
+  QList<MountEntry> mountEntries() const;
+
+  /// Enabled stored entries in priority order (relative package paths and
+  /// external paths), exactly as written to mounts.txt.
   QStringList entries() const;
 
-  /// Absolute paths for all stored entries, in priority order. The implicit
-  /// base/ path is not included.
+  /// Absolute paths for all enabled stored entries, in priority order. The
+  /// implicit base/ path is not included.
   QStringList resolvedMountPaths() const;
 
   /// True if the entry refers to an immediate child of packages/.
@@ -45,9 +60,16 @@ public:
   /// not an existing directory.
   QString entryForPath(const QString &path) const;
 
-  /// Replaces the entire ordered list and writes mounts.txt. Returns true if
+  /// Replaces the entire ordered list, including disabled packages, and writes
+  /// mounts.txt. Returns true if the list actually changed.
+  bool setMountEntries(const QList<MountEntry> &entries);
+
+  /// Replaces the entire enabled list and writes mounts.txt. Returns true if
   /// the list actually changed.
   bool setEntries(const QStringList &entries);
+
+  /// Enables or disables an existing package entry. Returns true if changed.
+  bool setPackageEnabled(const QString &entry, bool enabled);
 
   /// Path to the packages folder (with trailing slash).
   QString packagesPath() const;
@@ -71,17 +93,18 @@ private:
   static bool hasPackagesPrefix(const QString &entry);
 
   QString packageNameFromEntry(const QString &entry) const;
-  QStringList sanitizedEntries(const QStringList &entries) const;
+  QList<MountEntry> sanitizedEntries(
+      const QList<MountEntry> &entries) const;
 
-  bool readMountsFile(QStringList &entries) const;
-  bool writeMountsFile(const QStringList &entries) const;
+  bool readMountsFile(QList<MountEntry> &entries) const;
+  bool writeMountsFile(const QList<MountEntry> &entries) const;
   bool scanPackages(bool forceWrite);
   void scheduleScan();
   void refreshWatchPath();
 
   QString m_packagesPath;
   QString m_mountsFilePath;
-  QStringList m_entries;
+  QList<MountEntry> m_entries;
 
   // resolvedMountPaths() is called for every cache miss, so avoid rebuilding
   // the list unless the mount order actually changed.

@@ -46,6 +46,8 @@ namespace {
 constexpr int kMountItemMargin = 6;
 constexpr int kMountIconSize = 64;
 constexpr int kMountIconSpacing = 10;
+constexpr int kMountDisabledRole = Qt::UserRole + 1;
+constexpr int kMountBaseTextRole = Qt::UserRole + 2;
 
 QString plainTextToHtml(const QString &text)
 {
@@ -133,6 +135,7 @@ public:
 
     const QString html = opt.text;
     const QIcon icon = opt.icon;
+    const bool disabled = index.data(kMountDisabledRole).toBool();
 
     // Let the style paint the row background, focus and selection. The rich
     // text and icon are drawn below so we can control their layout.
@@ -164,7 +167,12 @@ public:
                      QSize(qRound(scaled.width() / dpr),
                            qRound(scaled.height() / dpr)));
         target.moveCenter(iconRect.center());
+        painter->save();
+        if (disabled) {
+          painter->setOpacity(0.45);
+        }
         painter->drawPixmap(target, scaled);
+        painter->restore();
       }
     }
 
@@ -177,7 +185,10 @@ public:
 
     const bool selected = (opt.state & QStyle::State_Selected) != 0;
     QPalette::ColorGroup colorGroup = QPalette::Active;
-    if ((opt.state & QStyle::State_Enabled) == 0) {
+    if (disabled) {
+      colorGroup = QPalette::Disabled;
+    }
+    else if ((opt.state & QStyle::State_Enabled) == 0) {
       colorGroup = QPalette::Disabled;
     }
     else if ((opt.state & QStyle::State_Active) == 0) {
@@ -532,8 +543,6 @@ void AOOptionsDialog::updateValues()
 
 void AOOptionsDialog::savePressed()
 {
-  processPendingPackageRemovals();
-
   bool l_reload_theme_required =
       (ui_theme_combobox->currentText() != Options::getInstance().theme()) ||
       (ui_theme_scaling_factor_sb->value() !=
@@ -556,7 +565,6 @@ void AOOptionsDialog::savePressed()
 
 void AOOptionsDialog::discardPressed()
 {
-  m_pendingPackageRemovals.clear();
   close();
 }
 
@@ -1021,27 +1029,12 @@ void AOOptionsDialog::setupUI()
     MountManager *manager = ao_app != nullptr ? ao_app->mounts() : nullptr;
     const QString entry = item->data(Qt::UserRole).toString();
     if (manager != nullptr && manager->isPackageEntry(entry)) {
-      QMessageBox box(this);
-      box.setIcon(QMessageBox::Warning);
-      box.setWindowTitle(tr("Remove package"));
-      box.setText(tr("Remove package \"%1\"?").arg(entry));
-      box.setInformativeText(
-          tr("The package folder will be moved to the system Trash when you "
-             "press Save.\n\nIf the Trash isn't available, you'll be warned "
-             "before anything is permanently deleted."));
-
-      auto *removeButton =
-          box.addButton(tr("Remove"), QMessageBox::DestructiveRole);
-      auto *cancelButton = box.addButton(QMessageBox::Cancel);
-      box.setDefaultButton(cancelButton);
-      box.setEscapeButton(cancelButton);
-      box.exec();
-
-      if (box.clickedButton() != removeButton) {
-        return;
-      }
-
-      m_pendingPackageRemovals.insert(entry);
+      const bool currentlyDisabled = item->data(kMountDisabledRole).toBool();
+      // A currently disabled package gets enabled, and vice versa.
+      setMountItemEnabled(item, currentlyDisabled);
+      emit ui_mount_list->itemSelectionChanged();
+      asset_cache_dirty = true;
+      return;
     }
 
     delete item;
@@ -1103,10 +1096,9 @@ void AOOptionsDialog::setupUI()
     auto selected_items = ui_mount_list->selectedItems();
     bool row_selected = !selected_items.isEmpty() &&
                         ui_mount_list->row(selected_items[0]) > 0;
-    MountManager *manager = ao_app != nullptr ? ao_app->mounts() : nullptr;
-    ui_mount_remove->setEnabled(row_selected && manager != nullptr);
     ui_mount_up->setEnabled(row_selected);
     ui_mount_down->setEnabled(row_selected);
+    updateMountActionButton();
 
     if (!row_selected) return;
 
@@ -1258,11 +1250,12 @@ void AOOptionsDialog::setupUI()
   updateValues();
 }
 
-void AOOptionsDialog::addMountItem(const QString &entry)
+void AOOptionsDialog::addMountItem(const QString &entry, bool enabled)
 {
   auto *item = new QListWidgetItem();
   item->setData(Qt::UserRole, entry);
 
+  QString baseText;
   MountManager *manager = ao_app != nullptr ? ao_app->mounts() : nullptr;
   if (manager != nullptr && manager->isPackageEntry(entry)) {
     const QString packageRoot = mountEntryPath(entry);
@@ -1286,7 +1279,7 @@ void AOOptionsDialog::addMountItem(const QString &entry)
       lines.append(QStringLiteral("<i>%1</i>")
                        .arg(plainTextToHtml(tr("by %1").arg(metadata.author))));
     }
-    item->setText(lines.join(QStringLiteral("<br>")));
+    baseText = lines.join(QStringLiteral("<br>"));
 
     if (!metadata.icon.isEmpty()) {
       const QIcon icon(QDir(packageRoot).filePath(metadata.icon));
@@ -1296,10 +1289,67 @@ void AOOptionsDialog::addMountItem(const QString &entry)
     }
   }
   else {
-    item->setText(plainTextToHtml(mountDisplayText(entry)));
+    baseText = plainTextToHtml(mountDisplayText(entry));
   }
 
+  item->setData(kMountBaseTextRole, baseText);
+  setMountItemEnabled(item, enabled);
   ui_mount_list->addItem(item);
+}
+
+void AOOptionsDialog::setMountItemEnabled(QListWidgetItem *item, bool enabled)
+{
+  if (item == nullptr) {
+    return;
+  }
+
+  MountManager *manager = ao_app != nullptr ? ao_app->mounts() : nullptr;
+  const QString entry = item->data(Qt::UserRole).toString();
+  const bool isPackage =
+      manager != nullptr && manager->isPackageEntry(entry);
+  const bool disabled = isPackage && !enabled;
+
+  item->setData(kMountDisabledRole, disabled);
+
+  const QString baseText = item->data(kMountBaseTextRole).toString();
+  if (disabled) {
+    item->setText(QStringLiteral("<b>%1</b><br>%2")
+                      .arg(tr("[Disabled]").toHtmlEscaped(), baseText));
+  }
+  else {
+    item->setText(baseText);
+  }
+}
+
+void AOOptionsDialog::updateMountActionButton()
+{
+  if (ui_mount_remove == nullptr || ui_mount_list == nullptr) {
+    return;
+  }
+
+  auto selected = ui_mount_list->selectedItems();
+  const bool rowSelected =
+      !selected.isEmpty() && ui_mount_list->row(selected[0]) > 0;
+  MountManager *manager = ao_app != nullptr ? ao_app->mounts() : nullptr;
+  const QString entry =
+      rowSelected ? selected[0]->data(Qt::UserRole).toString() : QString();
+  const bool isPackage =
+      rowSelected && manager != nullptr && manager->isPackageEntry(entry);
+
+  ui_mount_remove->setEnabled(rowSelected && manager != nullptr);
+  if (!isPackage) {
+    ui_mount_remove->setText(tr("Remove"));
+    ui_mount_remove->setToolTip(
+        tr("Remove this external folder from the assets list. "
+           "No files are deleted."));
+    return;
+  }
+
+  const bool disabled = selected[0]->data(kMountDisabledRole).toBool();
+  ui_mount_remove->setText(disabled ? tr("Enable") : tr("Disable"));
+  ui_mount_remove->setToolTip(
+      disabled ? tr("Enable this package again.")
+               : tr("Disable this package without deleting its folder."));
 }
 
 QString AOOptionsDialog::mountDisplayText(const QString &entry) const
@@ -1349,71 +1399,10 @@ void AOOptionsDialog::populateMountList()
     return;
   }
 
-  for (const QString &entry : manager->entries()) {
-    addMountItem(entry);
+  for (const MountEntry &entry : manager->mountEntries()) {
+    addMountItem(entry.entry, entry.enabled);
   }
   emit ui_mount_list->itemSelectionChanged();
-}
-
-void AOOptionsDialog::processPendingPackageRemovals()
-{
-  if (m_pendingPackageRemovals.isEmpty()) {
-    return;
-  }
-
-  const QSet<QString> pending = m_pendingPackageRemovals;
-  for (const QString &entry : pending) {
-    const QString path = mountEntryPath(entry);
-    if (path.isEmpty() || !QFileInfo::exists(path)) {
-      m_pendingPackageRemovals.remove(entry);
-      continue;
-    }
-
-    QString pathInTrash;
-    if (QFile::moveToTrash(path, &pathInTrash)) {
-      m_pendingPackageRemovals.remove(entry);
-      asset_cache_dirty = true;
-      continue;
-    }
-
-    QMessageBox box(this);
-    box.setIcon(QMessageBox::Warning);
-    box.setWindowTitle(tr("Couldn't move package to Trash"));
-    box.setText(
-        tr("The package folder \"%1\" couldn't be moved to the system Trash.")
-            .arg(entry));
-    box.setInformativeText(
-        tr("The Trash may not be available on this system. You can delete the "
-           "folder permanently instead, or keep the package mounted."));
-
-    auto *deleteButton =
-        box.addButton(tr("Delete permanently"), QMessageBox::DestructiveRole);
-    auto *keepButton =
-        box.addButton(tr("Keep package"), QMessageBox::RejectRole);
-    box.setDefaultButton(keepButton);
-    box.setEscapeButton(keepButton);
-    box.exec();
-
-    bool removed = false;
-    if (box.clickedButton() == deleteButton) {
-      removed = QDir(path).removeRecursively();
-      if (!removed) {
-        QMessageBox::warning(
-            this, tr("Couldn't delete package"),
-            tr("The package folder \"%1\" couldn't be deleted. It will stay "
-               "mounted.")
-                .arg(entry));
-      }
-    }
-
-    m_pendingPackageRemovals.remove(entry);
-    if (removed) {
-      asset_cache_dirty = true;
-    }
-    else if (!mountEntryIsListed(entry)) {
-      addMountItem(entry);
-    }
-  }
 }
 
 void AOOptionsDialog::saveMountList()
@@ -1422,40 +1411,41 @@ void AOOptionsDialog::saveMountList()
     return;
   }
 
-  QStringList entries;
+  QList<MountEntry> entries;
   QSet<QString> listed;
   for (int i = 1; i < ui_mount_list->count(); ++i) {
-    const QString entry =
-        ui_mount_list->item(i)->data(Qt::UserRole).toString();
+    QListWidgetItem *item = ui_mount_list->item(i);
+    const QString entry = item->data(Qt::UserRole).toString();
     if (entry.isEmpty()) {
       continue;
     }
-    entries.append(entry);
+    entries.append({entry, !item->data(kMountDisabledRole).toBool()});
     listed.insert(entry);
   }
 
   MountManager *manager = ao_app != nullptr ? ao_app->mounts() : nullptr;
   if (manager != nullptr) {
-    const QStringList current = manager->entries();
+    const QList<MountEntry> current = manager->mountEntries();
     QSet<QString> currentSet;
-    for (const QString &entry : current) {
-      currentSet.insert(entry);
+    for (const MountEntry &mountEntry : current) {
+      currentSet.insert(mountEntry.entry);
     }
 
     // Drop package entries whose folders disappeared while the dialog was
     // open, and merge packages that appeared after the list was populated.
-    QStringList merged;
-    for (const QString &entry : entries) {
-      if (manager->isPackageEntry(entry) && !currentSet.contains(entry)) {
+    QList<MountEntry> merged;
+    for (const MountEntry &mountEntry : entries) {
+      if (manager->isPackageEntry(mountEntry.entry) &&
+          !currentSet.contains(mountEntry.entry)) {
         continue;
       }
-      merged.append(entry);
+      merged.append(mountEntry);
     }
-    for (const QString &entry : current) {
-      if (manager->isPackageEntry(entry) && !listed.contains(entry) &&
-          !m_pendingPackageRemovals.contains(entry) &&
-          QFileInfo(mountEntryPath(entry)).isDir()) {
-        merged.append(entry);
+    for (const MountEntry &mountEntry : current) {
+      if (manager->isPackageEntry(mountEntry.entry) &&
+          !listed.contains(mountEntry.entry) &&
+          QFileInfo(mountEntryPath(mountEntry.entry)).isDir()) {
+        merged.append(mountEntry);
       }
     }
     entries = merged;
@@ -1463,7 +1453,7 @@ void AOOptionsDialog::saveMountList()
 
   m_applyingMountChange = true;
   if (manager != nullptr) {
-    manager->setEntries(entries);
+    manager->setMountEntries(entries);
   }
   m_applyingMountChange = false;
   asset_cache_dirty = true;
@@ -1480,11 +1470,11 @@ void AOOptionsDialog::onMountsChanged()
     return;
   }
 
-  const QStringList current = manager->entries();
+  const QList<MountEntry> current = manager->mountEntries();
   QSet<QString> currentPackages;
-  for (const QString &entry : current) {
-    if (manager->isPackageEntry(entry)) {
-      currentPackages.insert(entry);
+  for (const MountEntry &mountEntry : current) {
+    if (manager->isPackageEntry(mountEntry.entry)) {
+      currentPackages.insert(mountEntry.entry);
     }
   }
 
@@ -1502,13 +1492,13 @@ void AOOptionsDialog::onMountsChanged()
   for (int i = 1; i < ui_mount_list->count(); ++i) {
     listed.insert(ui_mount_list->item(i)->data(Qt::UserRole).toString());
   }
-  for (const QString &entry : current) {
-    if (!manager->isPackageEntry(entry) || listed.contains(entry) ||
-        m_pendingPackageRemovals.contains(entry)) {
+  for (const MountEntry &mountEntry : current) {
+    if (!manager->isPackageEntry(mountEntry.entry) ||
+        listed.contains(mountEntry.entry)) {
       continue;
     }
-    addMountItem(entry);
-    listed.insert(entry);
+    addMountItem(mountEntry.entry, mountEntry.enabled);
+    listed.insert(mountEntry.entry);
   }
 
   emit ui_mount_list->itemSelectionChanged();
