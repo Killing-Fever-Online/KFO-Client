@@ -28,7 +28,6 @@ PlayerListWidget::PlayerListWidget(AOApplication *ao_app, QWidget *parent)
   setContextMenuPolicy(Qt::CustomContextMenu);
   header()->setStretchLastSection(false);
   header()->setSectionResizeMode(QHeaderView::ResizeToContents);
-  setStyleSheet("QTreeWidget { background-color: gray; }");
 
   connect(this, &PlayerListWidget::customContextMenuRequested, this,
           &PlayerListWidget::onCustomContextMenuRequested);
