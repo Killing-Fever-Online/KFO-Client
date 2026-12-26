@@ -175,6 +175,8 @@ Courtroom::Courtroom(AOApplication *p_ao_app) : QMainWindow()
   ui_debug_log->setObjectName("ui_debug_log");
   connect(ao_app, &AOApplication::qt_log_message,
           this, &Courtroom::debug_message_handler);
+  connect(ui_vp_player_char, &AOLayer::animationPrepared,
+          this, &Courtroom::on_animation_prepared);
   connect(ao_app->webcache(), &WebCache::fileDownloaded, this, &Courtroom::on_webcache_file_downloaded);
   connect(ao_app->webcache(), &WebCache::downloadFailed, this, &Courtroom::on_webcache_download_failed);
   connect(ao_app->webcache(), &WebCache::probeFinished, this,
@@ -2717,7 +2719,12 @@ void Courtroom::chatmessage_dequeue()
   {
     return;
   }
-  // Downloading not necessary. Skip the webcache wait.
+  // Wait for the first character sprite to decode before showing the message.
+  if (prepare_pending_chatmessage_sprite())
+  {
+    return;
+  }
+  // Assets and sprite ready. Unpack the chatmessage.
   unpack_chatmessage(pending_chatmessage);
   pending_chatmessage.clear();
 }
@@ -2823,6 +2830,45 @@ bool Courtroom::prefetch_pending_chatmessage_assets()
       return true;
   }
   return false;
+}
+
+bool Courtroom::prepare_pending_chatmessage_sprite()
+{
+  if (pending_chatmessage.isEmpty())
+    return false;
+
+  const QString emote = pending_chatmessage[EMOTE];
+  if (emote.isEmpty())
+    return false;
+
+  int emote_mod = pending_chatmessage[EMOTE_MOD].toInt();
+  if (emote_mod != IDLE && emote_mod != PREANIM && emote_mod != ZOOM
+      && emote_mod != PREANIM_ZOOM) {
+    if (emote_mod == 4)
+      emote_mod = PREANIM_ZOOM;
+    else if (emote_mod == 2)
+      emote_mod = PREANIM;
+    else
+      emote_mod = IDLE;
+  }
+
+  const QString char_name = pending_chatmessage[CHAR_NAME];
+  QString filename = "(a)" + emote;
+  bool is_preanim = false;
+  if (emote_mod == PREANIM || emote_mod == PREANIM_ZOOM) {
+    const QString pre_emote = pending_chatmessage[PRE_EMOTE];
+    const QString anim_to_find = ao_app->get_image_suffix(
+        ao_app->get_character_path(char_name, pre_emote));
+    if (!pre_emote.isEmpty() && !anim_to_find.isEmpty()
+        && file_exists(anim_to_find)) {
+      filename = pre_emote;
+      is_preanim = true;
+    }
+  }
+
+  const bool flipped = pending_chatmessage[FLIP].toInt() == 1;
+  return ui_vp_player_char->prepare_image(filename, char_name, is_preanim,
+                                          flipped);
 }
 
 void Courtroom::skip_chatmessage_queue()
@@ -3259,7 +3305,7 @@ void Courtroom::display_character()
 
   // Stop all previously playing animations, effects etc.
   ui_vp_speedlines->hide();
-  ui_vp_player_char->stop();
+  ui_vp_player_char->stop_animation();
   ui_vp_effect->stop();
   // Clear all looping sfx to prevent obnoxiousness
   sfx_player->loop_clear();
@@ -3972,7 +4018,7 @@ void Courtroom::handle_ic_speaking()
       anim_state < 2)
   {
     // Stop the previous animation and play the talking animation
-    ui_vp_player_char->stop();
+    ui_vp_player_char->stop_animation();
     ui_vp_player_char->set_play_once(false);
     filename = "(b)" + m_chatmessage[EMOTE];
     ui_vp_player_char->load_image(filename, m_chatmessage[CHAR_NAME], 0, false);
@@ -3983,7 +4029,7 @@ void Courtroom::handle_ic_speaking()
            anim_state != 3) // Set it to idle as we're not on that already
   {
     // Stop the previous animation and play the idle animation
-    ui_vp_player_char->stop();
+    ui_vp_player_char->stop_animation();
     ui_vp_player_char->set_play_once(false);
 
 
@@ -4912,7 +4958,7 @@ void Courtroom::chat_tick()
           4) // Set it to talking as we're not on that already (though we have
         // to avoid interrupting a non-interrupted preanim)
       {
-        ui_vp_player_char->stop();
+        ui_vp_player_char->stop_animation();
         ui_vp_player_char->set_play_once(false);
         filename = "(b)" + m_chatmessage[EMOTE];
         ui_vp_player_char->load_image(filename, m_chatmessage[CHAR_NAME], 0,
@@ -4922,7 +4968,7 @@ void Courtroom::chat_tick()
       else if (!color_is_talking && anim_state < 3 &&
                anim_state != 3) // Set it to idle as we're not on that already
       {
-        ui_vp_player_char->stop();
+        ui_vp_player_char->stop_animation();
         ui_vp_player_char->set_play_once(false);
         filename = "(a)" + m_chatmessage[EMOTE];
         ui_vp_player_char->load_image(filename, m_chatmessage[CHAR_NAME], 0,
@@ -7152,6 +7198,10 @@ void Courtroom::on_change_character_clicked()
 void Courtroom::on_reload_theme_clicked()
 {
   ao_app->invalidate_lookup_cache();
+  ui_vp_player_char->clear_animation_cache();
+  ui_vp_crossfade_char->clear_animation_cache();
+  ui_vp_sideplayer_char->clear_animation_cache();
+  ui_vp_thirdplayer_char->clear_animation_cache();
 
   set_courtroom_size();
   set_widgets();
@@ -7712,12 +7762,19 @@ void Courtroom::continue_chatmessage_queue()
   // completed asset can let the message unpack.
   if (prefetch_pending_chatmessage_assets())
     return;
+  if (prepare_pending_chatmessage_sprite())
+    return;
   if (ao_app->webcache()->pendingDownloads(QStringLiteral("evidence/")) > 0)
     return;
 
   // Process the finalized chat message (we ran out of pending downloads)
   unpack_chatmessage(pending_chatmessage);
   pending_chatmessage.clear();
+}
+
+void Courtroom::on_animation_prepared()
+{
+  continue_chatmessage_queue();
 }
 
 

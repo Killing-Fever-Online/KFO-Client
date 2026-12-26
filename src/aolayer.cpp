@@ -126,7 +126,7 @@ void AOLayer::combo_resize(int w, int h)
 
 int AOLayer::get_frame_delay(int delay)
 {
-  return static_cast<int>(double(delay) * double(speed / 100));
+  return static_cast<int>(double(delay) * 100.0 / double(speed));
 }
 
 void AOLayer::move(int ax, int ay)
@@ -391,27 +391,27 @@ AssetTicket CharLayer::request_sprite(const QString &p_filename,
 }
 
 bool CharLayer::download_image(QString p_filename, QString p_charname, bool p_is_preanim,
-                               bool p_reload_on_finish)
+                               bool p_reload_on_finish, int p_duration)
 {
   const AssetTicket ticket =
       request_sprite(p_filename, p_charname, p_is_preanim, FetchPriority::High);
   if (ticket.state != AssetAvailability::Pending)
     return false;
 
-  m_request_filename = p_filename;
-  m_request_char = p_charname;
-  m_request_preanim = p_is_preanim;
-  m_reload_on_finish = p_reload_on_finish;
+  PendingSpriteRequest request;
+  request.filename = p_filename;
+  request.charname = p_charname;
+  request.preanim = p_is_preanim;
+  request.reload_on_finish = p_reload_on_finish;
+  request.duration = p_duration >= 0 ? p_duration : duration;
   // A warmed sprite is now owned by this playback request.
   m_prefetched_paths.remove(ticket.relativePath);
   // A prefetch may request several animations for the same message back to
   // back; keep all of them in flight instead of cancelling earlier ones.
-  if (m_pending_paths.contains(ticket.relativePath)) {
+  if (m_pending_requests.contains(ticket.relativePath)) {
     ao_app->webcache()->release(ticket);
   }
-  else {
-    m_pending_paths.insert(ticket.relativePath);
-  }
+  m_pending_requests.insert(ticket.relativePath, request);
   return true;
 }
 
@@ -425,13 +425,54 @@ bool CharLayer::prefetch_image(const QString &p_filename,
     return false;
 
   if (m_prefetched_paths.contains(ticket.relativePath)
-      || m_pending_paths.contains(ticket.relativePath)) {
+      || m_pending_requests.contains(ticket.relativePath)) {
     ao_app->webcache()->release(ticket);
   }
   else {
     m_prefetched_paths.insert(ticket.relativePath);
   }
   return true;
+}
+
+bool CharLayer::prepare_image(const QString &p_filename,
+                              const QString &p_charname, bool p_is_preanim,
+                              bool p_flipped)
+{
+  if (p_filename.isEmpty())
+    return false;
+
+  const QVector<VPath> pathlist =
+      ao_app->get_emote_paths(p_filename, p_charname, p_is_preanim);
+  QString resolved = ao_app->get_image_path(pathlist);
+  if (resolved.isEmpty() || resolved.contains("/placeholder")) {
+    if (download_image(p_filename, p_charname, p_is_preanim, false))
+      return true;
+    resolved = ao_app->get_image_path(pathlist);
+  }
+  if (resolved.isEmpty())
+    return false;
+
+  Qt::TransformationMode mode = ao_app->get_scaling(
+      ao_app->get_emote_property(p_charname, p_filename, "scaling"));
+  const QString scaling_override =
+      ao_app->read_design_ini("scaling", resolved + ".ini");
+  if (!scaling_override.isEmpty())
+    mode = ao_app->get_scaling(scaling_override);
+  bool stretch = ao_app->get_emote_property(p_charname, p_filename, "stretch")
+                     .startsWith("true");
+  const QString stretch_override =
+      ao_app->read_design_ini("stretch", resolved + ".ini");
+  if (!stretch_override.isEmpty())
+    stretch = stretch_override.startsWith("true");
+
+  SpriteAnimationRequest request;
+  request.filePath = resolved;
+  request.width = f_w;
+  request.height = f_h;
+  request.stretch = stretch;
+  request.flipped = p_flipped;
+  request.transformationMode = mode;
+  return prepare_animation(request);
 }
 
 void CharLayer::load_image(QString p_filename, QString p_charname,
@@ -486,7 +527,7 @@ void CharLayer::load_image(QString p_filename, QString p_charname,
   QVector<VPath> pathlist = ao_app->get_emote_paths(p_filename, p_charname, p_is_preanim);
   QString resolved = ao_app->get_image_path(pathlist);
   if ((resolved.isEmpty() || resolved.contains("/placeholder"))
-      && download_image(p_filename, p_charname, p_is_preanim, true))
+      && download_image(p_filename, p_charname, p_is_preanim, true, duration))
   {
     preanim_timer->stop();
     ticker->stop();
@@ -504,11 +545,14 @@ void CharLayer::load_image(QString p_filename, QString p_charname,
 void CharLayer::on_webcache_file_downloaded(const QString &relativePath)
 {
   const bool was_prefetch = m_prefetched_paths.remove(relativePath);
-  const bool was_request = m_pending_paths.remove(relativePath);
+  const bool was_request = m_pending_requests.contains(relativePath);
   if (!was_prefetch && !was_request)
   {
     return;
   }
+  PendingSpriteRequest request;
+  if (was_request)
+    request = m_pending_requests.take(relativePath);
   if (relativePath.endsWith(".ini"))
   {
     last_path.clear();
@@ -520,31 +564,36 @@ void CharLayer::on_webcache_file_downloaded(const QString &relativePath)
     if (metadata.state == AssetAvailability::Pending)
     {
       if (was_request)
-        m_pending_paths.insert(metadata.relativePath);
+        m_pending_requests.insert(metadata.relativePath, request);
       else
         m_prefetched_paths.insert(metadata.relativePath);
     }
   }
-  if (was_request && m_reload_on_finish)
+  if (was_request && request.reload_on_finish)
   {
-    load_image(m_request_filename, m_request_char, duration, m_request_preanim);
+    load_image(request.filename, request.charname, request.duration,
+               request.preanim);
   }
 }
 
 void CharLayer::on_webcache_download_failed(const QString &relativePath)
 {
   m_prefetched_paths.remove(relativePath);
-  if (!m_pending_paths.remove(relativePath))
+  const auto it = m_pending_requests.find(relativePath);
+  if (it == m_pending_requests.end())
   {
     return;
   }
+  const PendingSpriteRequest request = it.value();
+  m_pending_requests.erase(it);
   if (relativePath.endsWith(".ini"))
   {
     return;
   }
-  if (m_reload_on_finish)
+  if (request.reload_on_finish)
   {
-    load_image(m_request_filename, m_request_char, duration, m_request_preanim);
+    load_image(request.filename, request.charname, request.duration,
+               request.preanim);
   }
 }
 
@@ -740,11 +789,6 @@ void StickerLayer::load_image(QString p_charname)
 void CharLayer::start_playback(QString p_image)
 {
   movie_effects.clear();
-  // Frames are decoded on a worker thread; drop the previous animation's last
-  // frame so it cannot stay on screen while the new one is being loaded.
-  if (!p_image.isEmpty() && !continuous
-      && !(last_path == p_image && !force_continuous))
-    this->clear();
   AOLayer::start_playback(p_image);
   play();
 }
@@ -755,6 +799,11 @@ void CharLayer::on_animation_ready()
     load_network_effects();
   else // Use default ini FX
     load_effects();
+}
+
+void CharLayer::on_playback_failed()
+{
+  emit done();
 }
 
 void AOLayer::request_animation_metadata(const QString &relativePath)
@@ -780,10 +829,80 @@ bool AOLayer::consume_animation_metadata(const QString &relativePath)
   return true;
 }
 
+QString AOLayer::animation_cache_key(
+    const SpriteAnimationRequest &request) const
+{
+  return QStringLiteral("%1|%2|%3|%4|%5|%6")
+      .arg(request.filePath)
+      .arg(request.width)
+      .arg(request.height)
+      .arg(request.stretch ? 1 : 0)
+      .arg(request.flipped ? 1 : 0)
+      .arg(static_cast<int>(request.transformationMode));
+}
+
+void AOLayer::cache_animation(const QString &key,
+                              const SpriteAnimation &animation)
+{
+  static constexpr int kMaxCachedAnimations = 4;
+  if (!m_decoded_animation_order.contains(key))
+    m_decoded_animation_order.append(key);
+  m_decoded_animations.insert(key, animation);
+  while (m_decoded_animation_order.size() > kMaxCachedAnimations) {
+    const QString oldest = m_decoded_animation_order.takeFirst();
+    m_decoded_animations.remove(oldest);
+  }
+}
+
+void AOLayer::clear_animation_cache()
+{
+  m_decoded_animations.clear();
+  m_decoded_animation_order.clear();
+}
+
+bool AOLayer::prepare_animation(const SpriteAnimationRequest &request)
+{
+  if (request.filePath.isEmpty())
+    return false;
+
+  const QString key = animation_cache_key(request);
+  if (m_decoded_animations.contains(key))
+    return false;
+  if (m_prepare_watchers.value(key))
+    return true;
+
+  auto *watcher = new QFutureWatcher<SpriteAnimation>(this);
+  m_prepare_watchers.insert(key, watcher);
+  connect(watcher, &QFutureWatcher<SpriteAnimation>::finished, this,
+          [this, watcher, key] {
+            if (m_prepare_watchers.value(key) != watcher) {
+              watcher->deleteLater();
+              return;
+            }
+            m_prepare_watchers.remove(key);
+            const SpriteAnimation animation = watcher->result();
+            watcher->deleteLater();
+            cache_animation(key, animation);
+            emit animationPrepared();
+          });
+  watcher->setFuture(QtConcurrent::run(thread_pool, &loadSpriteAnimation, request));
+  return true;
+}
+
+void AOLayer::schedule_playback_failed()
+{
+  const quint64 failed_generation = m_playback_generation;
+  QTimer::singleShot(0, this, [this, failed_generation] {
+    if (failed_generation == m_playback_generation)
+      on_playback_failed();
+  });
+}
+
 void AOLayer::start_playback(QString p_image)
 {
   if (p_image == "") {
     this->kill();
+    schedule_playback_failed();
     return;
   }
 
@@ -827,6 +946,14 @@ void AOLayer::start_playback(QString p_image)
   request.stretch = stretch;
   request.flipped = m_flipped;
   request.transformationMode = transform_mode;
+  m_loading_key = animation_cache_key(request);
+
+  const auto cached = m_decoded_animations.constFind(m_loading_key);
+  if (cached != m_decoded_animations.constEnd()) {
+    const SpriteAnimation animation = cached.value();
+    apply_loaded_animation(animation);
+    return;
+  }
 
   auto *watcher = new QFutureWatcher<SpriteAnimation>(this);
   m_frame_watcher = watcher;
@@ -847,13 +974,21 @@ void AOLayer::finish_frame_load(QFutureWatcher<SpriteAnimation> *watcher,
   }
 
   m_frame_watcher = nullptr;
-  m_loading = false;
   const SpriteAnimation animation = watcher->result();
   watcher->deleteLater();
+  if (animation.isValid() && !m_loading_key.isEmpty())
+    cache_animation(m_loading_key, animation);
+  apply_loaded_animation(animation);
+}
+
+void AOLayer::apply_loaded_animation(const SpriteAnimation &animation)
+{
+  m_loading = false;
   if (!animation.isValid()) {
     qWarning() << "AOLayer: Unable to load" << last_path
                << animation.errorString;
     kill();
+    schedule_playback_failed();
     return;
   }
 
@@ -904,6 +1039,10 @@ void AOLayer::finish_frame_load(QFutureWatcher<SpriteAnimation> *watcher,
 }
 
 void AOLayer::on_animation_ready()
+{
+}
+
+void AOLayer::on_playback_failed()
 {
 }
 
@@ -1074,6 +1213,15 @@ void AOLayer::stop()
   m_show_when_ready = false;
   this->freeze();
   this->hide();
+  this->clear();
+  shfx_timer->stop();
+}
+
+void AOLayer::stop_animation()
+{
+  m_play_when_ready = false;
+  m_show_when_ready = false;
+  this->freeze();
   shfx_timer->stop();
 }
 

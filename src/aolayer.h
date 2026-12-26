@@ -8,6 +8,7 @@
 #include <QDebug>
 #include <QElapsedTimer>
 #include <QFutureWatcher>
+#include <QHash>
 #include <QLabel>
 #include <QTimer>
 #include <QBitmap>
@@ -66,6 +67,9 @@ public:
   // Set the movie's image to provided paths, preparing for playback.
   virtual void start_playback(QString p_image);
 
+  bool prepare_animation(const SpriteAnimationRequest &request);
+  void clear_animation_cache();
+
   void set_play_once(bool p_play_once);
   void set_cull_image(bool p_cull_image);
   void set_static_duration(int p_static_duration);
@@ -74,6 +78,9 @@ public:
   // Stop the movie, clearing the image
   void stop();
 
+  // Stop playback and cancel pending loads, but keep the current frame visible.
+  void stop_animation();
+
   // Stop the movie and clear all vectors
   void kill();
 
@@ -81,7 +88,7 @@ public:
   void set_flipped(bool p_flipped) { m_flipped = p_flipped; }
 
   // Set the movie's playback speed (between 10% and 1000%)
-  void set_speed(int modifier) { speed = qMax(10, qMin(modifier, 1000)); }
+  void set_speed(int modifier) { speed = std::clamp(modifier, 10, 1000); }
 
   // Move the label itself around
   void move(int ax, int ay);
@@ -153,10 +160,20 @@ protected:
   void set_frame(const QImage &image);
   void center_pixmap();
 
+  virtual void on_playback_failed();
+
 private:
   void finish_frame_load(QFutureWatcher<SpriteAnimation> *watcher,
                          quint64 generation);
+  void apply_loaded_animation(const SpriteAnimation &animation);
+  void schedule_playback_failed();
+  QString animation_cache_key(const SpriteAnimationRequest &request) const;
+  void cache_animation(const QString &key, const SpriteAnimation &animation);
   QPointer<QFutureWatcher<SpriteAnimation>> m_frame_watcher;
+  QHash<QString, QPointer<QFutureWatcher<SpriteAnimation>>> m_prepare_watchers;
+  QHash<QString, SpriteAnimation> m_decoded_animations;
+  QStringList m_decoded_animation_order;
+  QString m_loading_key;
   quint64 m_playback_generation = 0;
   bool m_loading = false;
   bool m_play_when_ready = false;
@@ -166,6 +183,7 @@ private:
 
 signals:
   void done();
+  void animationPrepared();
 
 protected slots:
   virtual void preanim_done();
@@ -223,13 +241,15 @@ public:
 
   // returns true if download is needed or not
   bool download_image(QString p_filename, QString p_charname, bool p_is_preanim,
-                      bool p_reload_on_finish = true);
+                      bool p_reload_on_finish = true, int p_duration = -1);
   // Warms the first missing sprite candidate for one animation at the given
   // priority without touching the layer's pending playback request. Warmed
   // downloads fetch their .ini metadata like playback downloads, but never
   // reload or restart playback.
   bool prefetch_image(const QString &p_filename, const QString &p_charname,
                       bool p_is_preanim, FetchPriority priority);
+  bool prepare_image(const QString &p_filename, const QString &p_charname,
+                     bool p_is_preanim, bool p_flipped);
 
   void load_image(QString p_filename, QString p_charname, int p_duration, bool p_is_preanim);
   void play() override; // overloaded so we can play effects
@@ -239,6 +259,14 @@ public:
   QStringList network_strings;
 
 private:
+  struct PendingSpriteRequest {
+    QString filename;
+    QString charname;
+    bool preanim = false;
+    bool reload_on_finish = true;
+    int duration = 0;
+  };
+
   QString last_char;        // name of the last character we used
   QString last_emote;       // name of the last animation we used
   QString last_prefix;      // prefix of the last animation we played
@@ -252,11 +280,7 @@ private:
   // used for effect loading
   QString m_char = "";
   QString m_emote = "";
-  QString m_request_filename;
-  QString m_request_char;
-  bool m_request_preanim = false;
-  bool m_reload_on_finish = true;
-  QSet<QString> m_pending_paths;
+  QHash<QString, PendingSpriteRequest> m_pending_requests;
   QSet<QString> m_prefetched_paths;
 
   // Returns a pending ticket for the first missing candidate of an animation,
@@ -266,6 +290,7 @@ private:
                              FetchPriority priority);
 
   void on_animation_ready() override;
+  void on_playback_failed() override;
 
   // Initialize the frame-specific effects from the char.ini
   void load_effects();
