@@ -7,7 +7,7 @@
 #include "webcacheretry.h"
 
 #include <QDateTime>
-#include <QDirIterator>
+#include <QDir>
 #include <QFileInfo>
 #include <QMetaObject>
 #include <QSet>
@@ -737,15 +737,4 @@ void WebCache::clearCache()
   m_known_missing.clear();
   abortAllProbes();
   emit cacheCleared();
-}
-
-qint64 WebCache::getCacheSize() const
-{
-  qint64 size = 0;
-  QDirIterator iterator(m_cacheRoot, QDir::Files | QDir::NoDotAndDotDot,
-                        QDirIterator::Subdirectories);
-  while (iterator.hasNext()) {
-    size += iterator.nextFileInfo().size();
-  }
-  return size;
 }

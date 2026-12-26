@@ -103,7 +103,6 @@ private:
   QCheckBox *ui_webcache_enabled_cb;
   QSpinBox *ui_webcache_expiry_spinbox;
   QPushButton *ui_webcache_clear;
-  QLabel *ui_webcache_size_label;
 
   // The keywords tab
   QPlainTextEdit *ui_callwords_textbox;
