@@ -79,7 +79,6 @@ public:
   bool requestDirectory(const QString &relativePath, int maxFiles = 256);
 
   void clearCache();
-  qint64 getCacheSize() const;
   int pendingDownloads(const QString &excludedPrefix = {}) const;
   bool fetchExtensions();
   QString cacheRoot() const { return m_cacheRoot; }
