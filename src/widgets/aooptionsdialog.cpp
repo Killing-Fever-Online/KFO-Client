@@ -1,6 +1,7 @@
 #include "widgets/aooptionsdialog.h"
 #include "QDesktopServices"
 #include "aoapplication.h"
+#include "aolayer.h"
 #include "bass.h"
 #include "file_functions.h"
 #include "mount_manager.h"
@@ -550,6 +551,7 @@ void AOOptionsDialog::savePressed()
   for (const OptionEntry &entry : std::as_const(optionEntries)) {
     entry.save();
   }
+  CharLayer::trim_animation_cache();
 
   if (asset_cache_dirty && ao_app != nullptr) {
     ao_app->invalidate_lookup_cache();
@@ -682,6 +684,7 @@ void AOOptionsDialog::setupUI()
   FROM_UI(QCheckBox, instant_objection_cb)
   FROM_UI(QSpinBox, text_crawl_spinbox)
   FROM_UI(QSpinBox, chat_ratelimit_spinbox)
+  FROM_UI(QSpinBox, sprite_cache_limit_spinbox)
   FROM_UI(QLineEdit, username_textbox)
   FROM_UI(QCheckBox, showname_cb)
   FROM_UI(QLineEdit, default_showname_textbox)
@@ -724,6 +727,9 @@ void AOOptionsDialog::setupUI()
   registerOption<QSpinBox, int>("chat_ratelimit_spinbox",
                                 &Options::chatRateLimit,
                                 &Options::setChatRateLimit);
+  registerOption<QSpinBox, int>("sprite_cache_limit_spinbox",
+                                &Options::spriteCacheLimitMb,
+                                &Options::setSpriteCacheLimitMb);
   registerOption<QLineEdit, QString>("username_textbox", &Options::username,
                                      &Options::setUsername);
   registerOption<QCheckBox, bool>("showname_cb",

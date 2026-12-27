@@ -12,6 +12,118 @@
 
 static QThreadPool *thread_pool;
 
+namespace {
+
+constexpr qint64 kBytesPerMegabyte = 1024 * 1024;
+
+struct CachedAnimationEntry {
+  SpriteAnimation animation;
+  qint64 bytes = 0;
+  quint64 lastUsed = 0;
+  bool pinned = false;
+};
+
+// Shared by every CharLayer instance. Only character sprites use this cache;
+// backgrounds, desks, effects and UI layers decode directly.
+class DecodedAnimationCache {
+public:
+  bool contains(const QString &key) const { return entries.contains(key); }
+
+  void store(const QString &key, const SpriteAnimation &animation,
+             bool pinned)
+  {
+    if (!animation.isValid())
+      return;
+
+    qint64 bytes = 0;
+    for (const QImage &frame : animation.frames)
+      bytes += static_cast<qint64>(frame.sizeInBytes());
+
+    auto it = entries.find(key);
+    if (it != entries.end()) {
+      totalBytes -= it->bytes;
+      it->animation = animation;
+      it->bytes = bytes;
+      it->lastUsed = ++useCounter;
+      it->pinned = it->pinned || pinned;
+    }
+    else {
+      CachedAnimationEntry entry;
+      entry.animation = animation;
+      entry.bytes = bytes;
+      entry.lastUsed = ++useCounter;
+      entry.pinned = pinned;
+      entries.insert(key, entry);
+    }
+    totalBytes += bytes;
+    trim();
+  }
+
+  bool lookup(const QString &key, SpriteAnimation &animation)
+  {
+    auto it = entries.find(key);
+    if (it == entries.end())
+      return false;
+
+    it->lastUsed = ++useCounter;
+    // The pending message's prepared sprite has now been consumed.
+    it->pinned = false;
+    animation = it->animation;
+    trim();
+    return true;
+  }
+
+  void trim()
+  {
+    const qint64 budget =
+        qMax(0, Options::getInstance().spriteCacheLimitMb()) *
+        kBytesPerMegabyte;
+    while (totalBytes > budget) {
+      auto victim = entries.end();
+      for (auto it = entries.begin(); it != entries.end(); ++it) {
+        if (it->pinned)
+          continue;
+        if (victim == entries.end() || it->lastUsed < victim->lastUsed)
+          victim = it;
+      }
+      if (victim == entries.end())
+        break;
+      totalBytes -= victim->bytes;
+      entries.erase(victim);
+    }
+  }
+
+  void clear()
+  {
+    entries.clear();
+    totalBytes = 0;
+  }
+
+private:
+  QHash<QString, CachedAnimationEntry> entries;
+  qint64 totalBytes = 0;
+  quint64 useCounter = 0;
+};
+
+DecodedAnimationCache &characterAnimationCache()
+{
+  static DecodedAnimationCache cache;
+  return cache;
+}
+
+QString animationCacheKey(const SpriteAnimationRequest &request)
+{
+  return QStringLiteral("%1|%2|%3|%4|%5|%6")
+      .arg(request.filePath)
+      .arg(request.width)
+      .arg(request.height)
+      .arg(request.stretch ? 1 : 0)
+      .arg(request.flipped ? 1 : 0)
+      .arg(static_cast<int>(request.transformationMode));
+}
+
+} // namespace
+
 AOLayer::AOLayer(QWidget *p_parent, AOApplication *p_ao_app) : QLabel(p_parent)
 {
   ao_app = p_ao_app;
@@ -829,44 +941,40 @@ bool AOLayer::consume_animation_metadata(const QString &relativePath)
   return true;
 }
 
-QString AOLayer::animation_cache_key(
-    const SpriteAnimationRequest &request) const
+bool AOLayer::lookup_cached_animation(const QString &key,
+                                       SpriteAnimation &animation)
 {
-  return QStringLiteral("%1|%2|%3|%4|%5|%6")
-      .arg(request.filePath)
-      .arg(request.width)
-      .arg(request.height)
-      .arg(request.stretch ? 1 : 0)
-      .arg(request.flipped ? 1 : 0)
-      .arg(static_cast<int>(request.transformationMode));
+  Q_UNUSED(key);
+  Q_UNUSED(animation);
+  return false;
 }
 
-void AOLayer::cache_animation(const QString &key,
-                              const SpriteAnimation &animation)
+void AOLayer::cache_decoded_animation(const QString &key,
+                                      const SpriteAnimation &animation)
 {
-  static constexpr int kMaxCachedAnimations = 4;
-  if (!m_decoded_animation_order.contains(key))
-    m_decoded_animation_order.append(key);
-  m_decoded_animations.insert(key, animation);
-  while (m_decoded_animation_order.size() > kMaxCachedAnimations) {
-    const QString oldest = m_decoded_animation_order.takeFirst();
-    m_decoded_animations.remove(oldest);
-  }
+  Q_UNUSED(key);
+  Q_UNUSED(animation);
 }
 
-void AOLayer::clear_animation_cache()
+bool CharLayer::lookup_cached_animation(const QString &key,
+                                        SpriteAnimation &animation)
 {
-  m_decoded_animations.clear();
-  m_decoded_animation_order.clear();
+  return characterAnimationCache().lookup(key, animation);
 }
 
-bool AOLayer::prepare_animation(const SpriteAnimationRequest &request)
+void CharLayer::cache_decoded_animation(const QString &key,
+                                        const SpriteAnimation &animation)
+{
+  characterAnimationCache().store(key, animation, false);
+}
+
+bool CharLayer::prepare_animation(const SpriteAnimationRequest &request)
 {
   if (request.filePath.isEmpty())
     return false;
 
-  const QString key = animation_cache_key(request);
-  if (m_decoded_animations.contains(key))
+  const QString key = animationCacheKey(request);
+  if (characterAnimationCache().contains(key))
     return false;
   if (m_prepare_watchers.value(key))
     return true;
@@ -882,11 +990,22 @@ bool AOLayer::prepare_animation(const SpriteAnimationRequest &request)
             m_prepare_watchers.remove(key);
             const SpriteAnimation animation = watcher->result();
             watcher->deleteLater();
-            cache_animation(key, animation);
+            if (animation.isValid())
+              characterAnimationCache().store(key, animation, true);
             emit animationPrepared();
           });
   watcher->setFuture(QtConcurrent::run(thread_pool, &loadSpriteAnimation, request));
   return true;
+}
+
+void CharLayer::clear_animation_cache()
+{
+  characterAnimationCache().clear();
+}
+
+void CharLayer::trim_animation_cache()
+{
+  characterAnimationCache().trim();
 }
 
 void AOLayer::schedule_playback_failed()
@@ -946,12 +1065,11 @@ void AOLayer::start_playback(QString p_image)
   request.stretch = stretch;
   request.flipped = m_flipped;
   request.transformationMode = transform_mode;
-  m_loading_key = animation_cache_key(request);
+  m_loading_key = animationCacheKey(request);
 
-  const auto cached = m_decoded_animations.constFind(m_loading_key);
-  if (cached != m_decoded_animations.constEnd()) {
-    const SpriteAnimation animation = cached.value();
-    apply_loaded_animation(animation);
+  SpriteAnimation cached;
+  if (lookup_cached_animation(m_loading_key, cached)) {
+    apply_loaded_animation(cached);
     return;
   }
 
@@ -977,7 +1095,7 @@ void AOLayer::finish_frame_load(QFutureWatcher<SpriteAnimation> *watcher,
   const SpriteAnimation animation = watcher->result();
   watcher->deleteLater();
   if (animation.isValid() && !m_loading_key.isEmpty())
-    cache_animation(m_loading_key, animation);
+    cache_decoded_animation(m_loading_key, animation);
   apply_loaded_animation(animation);
 }
 

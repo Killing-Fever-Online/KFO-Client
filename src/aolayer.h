@@ -67,9 +67,6 @@ public:
   // Set the movie's image to provided paths, preparing for playback.
   virtual void start_playback(QString p_image);
 
-  bool prepare_animation(const SpriteAnimationRequest &request);
-  void clear_animation_cache();
-
   void set_play_once(bool p_play_once);
   void set_cull_image(bool p_cull_image);
   void set_static_duration(int p_static_duration);
@@ -162,17 +159,19 @@ protected:
 
   virtual void on_playback_failed();
 
+  // Decoded-animation caching hooks. Only CharLayer opts in; all other layer
+  // types always decode directly.
+  virtual bool lookup_cached_animation(const QString &key,
+                                       SpriteAnimation &animation);
+  virtual void cache_decoded_animation(const QString &key,
+                                       const SpriteAnimation &animation);
+
 private:
   void finish_frame_load(QFutureWatcher<SpriteAnimation> *watcher,
                          quint64 generation);
   void apply_loaded_animation(const SpriteAnimation &animation);
   void schedule_playback_failed();
-  QString animation_cache_key(const SpriteAnimationRequest &request) const;
-  void cache_animation(const QString &key, const SpriteAnimation &animation);
   QPointer<QFutureWatcher<SpriteAnimation>> m_frame_watcher;
-  QHash<QString, QPointer<QFutureWatcher<SpriteAnimation>>> m_prepare_watchers;
-  QHash<QString, SpriteAnimation> m_decoded_animations;
-  QStringList m_decoded_animation_order;
   QString m_loading_key;
   quint64 m_playback_generation = 0;
   bool m_loading = false;
@@ -255,6 +254,11 @@ public:
   void play() override; // overloaded so we can play effects
   void start_playback(QString p_image) override;
 
+  bool prepare_animation(const SpriteAnimationRequest &request);
+  void clear_animation_cache();
+  // Trims the shared decoded-sprite cache to the configured byte budget.
+  static void trim_animation_cache();
+
   // networked frame fx string
   QStringList network_strings;
 
@@ -282,6 +286,7 @@ private:
   QString m_emote = "";
   QHash<QString, PendingSpriteRequest> m_pending_requests;
   QSet<QString> m_prefetched_paths;
+  QHash<QString, QPointer<QFutureWatcher<SpriteAnimation>>> m_prepare_watchers;
 
   // Returns a pending ticket for the first missing candidate of an animation,
   // or an empty ticket when it is already available or has no candidate left.
@@ -291,6 +296,10 @@ private:
 
   void on_animation_ready() override;
   void on_playback_failed() override;
+  bool lookup_cached_animation(const QString &key,
+                               SpriteAnimation &animation) override;
+  void cache_decoded_animation(const QString &key,
+                               const SpriteAnimation &animation) override;
 
   // Initialize the frame-specific effects from the char.ini
   void load_effects();

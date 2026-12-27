@@ -492,6 +492,16 @@ void Options::setContinuousPlaybackEnabled(bool value)
   config.setValue("continuous_playback", value);
 }
 
+int Options::spriteCacheLimitMb() const
+{
+  return qBound(0, config.value("sprite_cache_limit_mb", 128).toInt(), 1024);
+}
+
+void Options::setSpriteCacheLimitMb(int value)
+{
+  config.setValue("sprite_cache_limit_mb", qBound(0, value, 1024));
+}
+
 bool Options::stopMusicOnCategoryEnabled() const
 {
   return config.value("category_stop", true).toBool();
