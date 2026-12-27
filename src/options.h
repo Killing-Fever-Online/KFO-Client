@@ -172,6 +172,10 @@ public:
   bool continuousPlaybackEnabled() const;
   void setContinuousPlaybackEnabled(bool value);
 
+  // Maximum RAM (in megabytes) retained by the decoded character sprite cache.
+  int spriteCacheLimitMb() const;
+  void setSpriteCacheLimitMb(int value);
+
   // Returns the value of whether stopping music by double clicking category
   // should be used from the config.ini.
   bool stopMusicOnCategoryEnabled() const;

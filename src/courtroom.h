@@ -1227,6 +1227,9 @@ private slots:
   // Starts webcache downloads for pending_chatmessage.
   // Returns true if at least one download was started.
   bool prefetch_pending_chatmessage_assets();
+  // Starts decoding the first character sprite for pending_chatmessage.
+  // Returns true while the sprite is not ready to present yet.
+  bool prepare_pending_chatmessage_sprite();
   // Unpacks pending_chatmessage once every prefetched asset is resolved.
   void continue_chatmessage_queue();
 
@@ -1235,6 +1238,7 @@ private slots:
 
   void on_webcache_file_downloaded(const QString &relativePath);
   void on_webcache_download_failed(const QString &relativePath);
+  void on_animation_prepared();
   void on_custom_objections_downloaded(const QString &relativePath,
                                        const QStringList &files);
   void on_custom_objections_failed(const QString &relativePath);
