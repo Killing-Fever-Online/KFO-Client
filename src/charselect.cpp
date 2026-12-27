@@ -195,7 +195,7 @@ void Courtroom::char_clicked(int n_char)
   if (ao_app->demo_mode)
     return;
 
-  if (n_char != -1)
+  if (n_char != -1 && n_char < char_list.size())
   {
     QString char_name = char_list.at(n_char).name;
     const VPath char_ini_vpath = ao_app->get_character_path(char_name, "char.ini");
@@ -212,7 +212,6 @@ void Courtroom::char_clicked(int n_char)
         return;
       }
       if (ticket.state == AssetAvailability::Cached) {
-        // The file arrived after the cached miss was recorded.
         ao_app->invalidate_lookup_cache();
         const QString resolved = ao_app->get_real_path(char_ini_vpath);
         if (file_exists(resolved)) {
@@ -228,7 +227,9 @@ void Courtroom::char_clicked(int n_char)
     m_pending_char.clear();
     qDebug() << "Found char.ini for" << char_name << "at" << char_ini_path;
     set_charname(char_name);
+    return;
   }
+  set_charname("");
 }
 
 void Courtroom::set_charname(QString char_name)
