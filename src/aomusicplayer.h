@@ -26,6 +26,8 @@ public slots:
   void stop(int channel = 0);
 
 private:
+  void transition_stream(int channel, DWORD newstream, int effect_flags);
+
   QWidget *m_parent;
   AOApplication *ao_app;
 
@@ -36,8 +38,8 @@ private:
   // Channel 1 = ambience
   // Channel 2 = extra
   // Channel 3 = extra
-  HSTREAM m_stream_list[4];
-  HSYNC loop_sync[4];
+  HSTREAM m_stream_list[4] = {0, 0, 0, 0};
+  HSYNC loop_sync[4] = {0, 0, 0, 0};
 
   /**
    * @brief The starting sample of the AB-Loop.
