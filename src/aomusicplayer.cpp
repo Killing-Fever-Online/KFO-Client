@@ -30,37 +30,51 @@ QString AOMusicPlayer::play(QString p_song, QString p_path, int channel, bool lo
     flags |= BASS_SAMPLE_LOOP;
     streaming_flags |= BASS_SAMPLE_LOOP;
   }
-  QString f_path = p_path;
-  DWORD newstream;
+  const QString f_path = p_path;
+  const bool is_stop = (p_song == "~stop.mp3");
+  const bool streaming_enabled = Options::getInstance().streamingEnabled();
+
+  DWORD newstream = 0;
   if (f_path.startsWith("http")) {
-
-    if (!Options::getInstance().streamingEnabled()) {
-        BASS_ChannelStop(m_stream_list[channel]);
-        return QObject::tr("[MISSING] Streaming disabled.");
-    }
-    newstream = BASS_StreamCreateURL(f_path.toStdString().c_str(), 0, streaming_flags, nullptr, 0);
+    if (streaming_enabled)
+      newstream = BASS_StreamCreateURL(f_path.toStdString().c_str(), 0,
+                                       streaming_flags, nullptr, 0);
   }
-  else {
-    if (f_path.isEmpty()) {
-      BASS_ChannelStop(m_stream_list[channel]);
-      m_stream_list[channel] = 0;
-      if (p_song == "~stop.mp3")
-        return "";
-      return QObject::tr("[MISSING] %1").arg(p_song);
-    }
-
+  else if (!f_path.isEmpty()) {
     if (f_path.endsWith(".mo3") || f_path.endsWith(".xm") || f_path.endsWith(".mod") || f_path.endsWith(".s3m") || f_path.endsWith(".it") || f_path.endsWith(".mtm") || f_path.endsWith(".umx") )
       newstream = BASS_MusicLoad(FALSE,f_path.utf16(), 0, 0, flags, 1);
     else
       newstream = BASS_StreamCreateFile(FALSE, f_path.utf16(), 0, 0, flags);
   }
 
-  int error_code = BASS_ErrorGetCode();
+  const int error_code = BASS_ErrorGetCode();
+
+  QString p_song_clear = QUrl(p_song).fileName();
+  p_song_clear = p_song_clear.left(p_song_clear.lastIndexOf('.'));
+
+  if (newstream == 0) {
+    transition_stream(channel, 0, effect_flags);
+    m_stream_list[channel] = 0;
+
+    if (is_stop)
+      return "";
+    if (f_path.isEmpty())
+      return QObject::tr("[MISSING] %1").arg(p_song);
+    if (f_path.startsWith("http") && !streaming_enabled)
+      return QObject::tr("[MISSING] Streaming disabled.");
+    if (error_code == BASS_ERROR_HANDLE)
+      return QObject::tr("[MISSING] %1").arg(p_song_clear);
+    if (p_song.startsWith("http") && channel == 0)
+      return QObject::tr("[STREAM] %1").arg(p_song_clear);
+    if (channel == 0)
+      return p_song_clear;
+    return "";
+  }
 
   if (Options::getInstance().audioOutputDevice() != "default")
-    BASS_ChannelSetDevice(m_stream_list[channel], BASS_GetDevice());
+    BASS_ChannelSetDevice(newstream, BASS_GetDevice());
 
-  QString d_path = f_path + ".txt";
+  const QString d_path = f_path + ".txt";
 
   loop_start[channel] = 0;
   loop_end[channel] = 0;
@@ -97,31 +111,9 @@ QString AOMusicPlayer::play(QString p_song, QString p_path, int channel, bool lo
              << loop_start[channel] << "loop end" << loop_end[channel];
   }
 
-  if (BASS_ChannelIsActive(m_stream_list[channel]) == BASS_ACTIVE_PLAYING) {
-    DWORD oldstream = m_stream_list[channel];
-
-    if (effect_flags & SYNC_POS) {
-      BASS_ChannelLock(oldstream, true);
-      // Sync it with the new sample
-      BASS_ChannelSetPosition(newstream,
-                              BASS_ChannelGetPosition(oldstream, BASS_POS_BYTE),
-                              BASS_POS_BYTE);
-      BASS_ChannelLock(oldstream, false);
-    }
-
-    if ((effect_flags & FADE_OUT) && m_volume[channel] > 0) {
-      // Fade out the other sample and stop it (due to -1)
-      BASS_ChannelSlideAttribute(oldstream, BASS_ATTRIB_VOL | BASS_SLIDE_LOG,
-                                 -1, 4000);
-    }
-    else
-      BASS_ChannelStop(
-          oldstream); // Stop the sample since we don't need it anymore
-  }
-  else
-    BASS_ChannelStop(m_stream_list[channel]);
-
+  transition_stream(channel, newstream, effect_flags);
   m_stream_list[channel] = newstream;
+
   BASS_ChannelPlay(newstream, false);
   if (effect_flags & FADE_IN) {
     // Fade in our sample
@@ -139,27 +131,41 @@ QString AOMusicPlayer::play(QString p_song, QString p_path, int channel, bool lo
   this->set_looping(loop, channel); // Have to do this here due to any
                                     // crossfading-related changes, etc.
 
-  bool is_stop = (p_song == "~stop.mp3");
-  QString p_song_clear = QUrl(p_song).fileName();
-  p_song_clear = p_song_clear.left(p_song_clear.lastIndexOf('.'));
-
-  if (is_stop) {
-    // No music just clears out the displayer
-    return "";
-  }
-
-  if (error_code == BASS_ERROR_HANDLE) { // Cheap hack to see if file missing
-    return QObject::tr("[MISSING] %1").arg(p_song_clear);
-  }
-
-  if (p_song.startsWith("http") && channel == 0) {
+  if (p_song.startsWith("http") && channel == 0)
     return QObject::tr("[STREAM] %1").arg(p_song_clear);
-  }
 
   if (channel == 0)
     return p_song_clear;
 
   return "";
+}
+
+void AOMusicPlayer::transition_stream(int channel, DWORD newstream,
+                                      int effect_flags)
+{
+  const DWORD oldstream = m_stream_list[channel];
+
+  if (BASS_ChannelIsActive(oldstream) != BASS_ACTIVE_PLAYING) {
+    BASS_ChannelStop(oldstream);
+    return;
+  }
+
+  if (newstream != 0 && (effect_flags & SYNC_POS)) {
+    BASS_ChannelLock(oldstream, true);
+    BASS_ChannelSetPosition(newstream,
+                            BASS_ChannelGetPosition(oldstream, BASS_POS_BYTE),
+                            BASS_POS_BYTE);
+    BASS_ChannelLock(oldstream, false);
+  }
+
+  if ((effect_flags & FADE_OUT) && m_volume[channel] > 0) {
+    // Fade out the old sample and stop it (due to -1)
+    BASS_ChannelSlideAttribute(oldstream, BASS_ATTRIB_VOL | BASS_SLIDE_LOG,
+                               -1, 4000);
+  }
+  else {
+    BASS_ChannelStop(oldstream);
+  }
 }
 
 void AOMusicPlayer::stop(int channel)
