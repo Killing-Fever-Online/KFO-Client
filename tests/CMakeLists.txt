@@ -213,3 +213,16 @@ target_include_directories(tst_webcache PRIVATE ../src)
 target_link_libraries(tst_webcache PRIVATE Qt6::Core Qt6::Gui Qt6::Network Qt6::Test)
 
 add_test(NAME tst_webcache COMMAND tst_webcache)
+
+qt_add_executable(tst_updatechecker
+  tst_updatechecker.cpp
+  testhttpserver.h
+  ../src/updatechecker.cpp
+  ../src/updatechecker.h
+  ../src/appinfo.h
+)
+
+target_include_directories(tst_updatechecker PRIVATE ../src)
+target_link_libraries(tst_updatechecker PRIVATE Qt6::Core Qt6::Network Qt6::Test)
+
+add_test(NAME tst_updatechecker COMMAND tst_updatechecker)

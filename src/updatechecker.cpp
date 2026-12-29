@@ -1,7 +1,6 @@
 #include "updatechecker.h"
 
 #include "appinfo.h"
-#include "buildinfo.h"
 
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -13,32 +12,20 @@
 #include <QUrl>
 
 #include <algorithm>
+#include <optional>
 
 namespace {
 constexpr int kRequestTimeoutMs = 10'000;
 
-QUrl releasesApiUrl()
+std::optional<QVector<AppRelease>> parseReleases(const QByteArray &json)
 {
-  return QUrl(QStringLiteral("%1/releases?per_page=100")
-                  .arg(QLatin1String(AppInfo::kRepositoryUrl)));
-}
-
-QDateTime buildCommitTime()
-{
-  if (BuildInfo::kCommitEpoch <= 0) {
-    return {};
-  }
-  return QDateTime::fromSecsSinceEpoch(BuildInfo::kCommitEpoch).toUTC();
-}
-
-QVector<AppRelease> parseReleases(const QByteArray &json)
-{
-  QVector<AppRelease> releases;
   QJsonParseError error;
   const QJsonDocument document = QJsonDocument::fromJson(json, &error);
   if (error.error != QJsonParseError::NoError || !document.isArray()) {
-    return releases;
+    return std::nullopt;
   }
+
+  QVector<AppRelease> releases;
 
   const QJsonArray array = document.array();
   for (const QJsonValue &value : array) {
@@ -84,35 +71,71 @@ bool describeContainsTag(const QString &describe, const QString &tag)
   return pattern.match(describe).hasMatch();
 }
 
-bool isNewerRelease(const QVector<AppRelease> &eligibleReleases)
+// Builds made from a release GitHub flags as prerelease follow prereleases;
+// every other build only hears about full releases.
+bool isPrereleaseBuild(const QVector<AppRelease> &releases,
+                       const BuildIdentity &build)
 {
-  if (eligibleReleases.isEmpty()) {
+  for (const AppRelease &release : releases) {
+    if (!build.tag.isEmpty() && release.tagName == build.tag) {
+      return release.prerelease;
+    }
+  }
+  return false;
+}
+
+bool isNewerRelease(const QVector<AppRelease> &releases,
+                    const BuildIdentity &build)
+{
+  if (releases.isEmpty()) {
     return false;
   }
 
-  const AppRelease &latest = eligibleReleases.constFirst();
-  const QString buildTag = QString::fromLatin1(BuildInfo::kTag);
-  const QString buildDescribe = QString::fromLatin1(BuildInfo::kDescribe);
+  const AppRelease &latest = releases.constFirst();
 
-  if (buildTag == latest.tagName ||
-      describeContainsTag(buildDescribe, latest.tagName)) {
+  if (build.tag == latest.tagName ||
+      describeContainsTag(build.describe, latest.tagName)) {
     return false;
   }
 
-  for (int i = 1; i < eligibleReleases.size(); ++i) {
-    if (!buildTag.isEmpty() && eligibleReleases.at(i).tagName == buildTag) {
+  for (int i = 1; i < releases.size(); ++i) {
+    if (!build.tag.isEmpty() && releases.at(i).tagName == build.tag) {
       return true;
     }
   }
 
-  const QDateTime commitTime = buildCommitTime();
-  return commitTime.isValid() && latest.publishedAt > commitTime;
+  return build.commitTime.isValid() && latest.publishedAt > build.commitTime;
+}
+
+std::optional<AppRelease> selectNewerRelease(const QVector<AppRelease> &releases,
+                                             const BuildIdentity &build)
+{
+  const bool includePrereleases = isPrereleaseBuild(releases, build);
+  QVector<AppRelease> eligibleReleases;
+  for (const AppRelease &release : releases) {
+    if (includePrereleases || !release.prerelease) {
+      eligibleReleases.append(release);
+    }
+  }
+
+  if (!isNewerRelease(eligibleReleases, build)) {
+    return std::nullopt;
+  }
+  return eligibleReleases.constFirst();
 }
 
 } // namespace
 
-UpdateChecker::UpdateChecker(QObject *parent)
-    : QObject(parent), m_network(new QNetworkAccessManager(this))
+QUrl updateReleasesUrl()
+{
+  return QUrl(QStringLiteral("%1/releases?per_page=100")
+                  .arg(QLatin1String(AppInfo::kApiRepositoryUrl)));
+}
+
+UpdateChecker::UpdateChecker(const QUrl &feedUrl, const BuildIdentity &build,
+                             QObject *parent)
+    : QObject(parent), m_network(new QNetworkAccessManager(this)),
+      m_feedUrl(feedUrl), m_build(build)
 {
 }
 
@@ -133,12 +156,11 @@ void UpdateChecker::abortCurrentRequest()
   reply->deleteLater();
 }
 
-void UpdateChecker::check(bool includePrereleases)
+void UpdateChecker::check()
 {
   abortCurrentRequest();
-  m_includePrereleases = includePrereleases;
 
-  QNetworkRequest request(releasesApiUrl());
+  QNetworkRequest request(m_feedUrl);
   request.setTransferTimeout(kRequestTimeoutMs);
   request.setRawHeader("Accept", "application/vnd.github+json");
   request.setRawHeader("X-GitHub-Api-Version", "2022-11-28");
@@ -176,20 +198,18 @@ void UpdateChecker::handleFinished()
     return;
   }
 
-  QVector<AppRelease> eligibleReleases;
-  for (const AppRelease &release : parseReleases(body)) {
-    if (m_includePrereleases || !release.prerelease) {
-      eligibleReleases.append(release);
-    }
-  }
-
-  if (eligibleReleases.isEmpty()) {
-    finishWithResult(Result::UpToDate);
+  const std::optional<QVector<AppRelease>> releases = parseReleases(body);
+  if (!releases.has_value()) {
+    qWarning().noquote() << "Update check failed: unexpected response from"
+                         << m_feedUrl.toString();
+    finishWithResult(Result::Failed);
     return;
   }
 
-  if (isNewerRelease(eligibleReleases)) {
-    finishWithResult(Result::UpdateAvailable, eligibleReleases.constFirst());
+  const std::optional<AppRelease> update =
+      selectNewerRelease(*releases, m_build);
+  if (update.has_value()) {
+    finishWithResult(Result::UpdateAvailable, *update);
   } else {
     finishWithResult(Result::UpToDate);
   }
