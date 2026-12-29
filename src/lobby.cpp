@@ -67,6 +67,18 @@ int favorite_index_for_server(const server_type &server)
   }
   return -1;
 }
+
+BuildIdentity running_build_identity()
+{
+  BuildIdentity build;
+  build.tag = QString::fromLatin1(BuildInfo::kTag);
+  build.describe = QString::fromLatin1(BuildInfo::kDescribe);
+  if (BuildInfo::kCommitEpoch > 0) {
+    build.commitTime =
+        QDateTime::fromSecsSinceEpoch(BuildInfo::kCommitEpoch).toUTC();
+  }
+  return build;
+}
 } // namespace
 
 #define FROM_UI(type, name)                                                    \
@@ -89,7 +101,8 @@ Lobby::Lobby(AOApplication *p_ao_app, NetworkManager *p_net_manager)
   loadUI();
   COMBO_RELOAD()
 
-  m_update_checker = new UpdateChecker(this);
+  m_update_checker =
+      new UpdateChecker(updateReleasesUrl(), running_build_identity(), this);
   connect(m_update_checker, &UpdateChecker::finished, this,
           &Lobby::on_update_check_finished);
   QTimer::singleShot(0, this, &Lobby::start_automatic_update_check);
@@ -811,21 +824,17 @@ void Lobby::get_motd()
   });
 }
 
-bool Lobby::is_prerelease_build() const
-{
-  const QString status = ao_app->get_version_status().trimmed();
-  return !status.isEmpty() &&
-         status.compare(QStringLiteral("Release"), Qt::CaseInsensitive) != 0 &&
-         status.compare(QStringLiteral("Final"), Qt::CaseInsensitive) != 0;
-}
-
 void Lobby::start_automatic_update_check()
 {
-  if (!Options::getInstance().autoUpdates()) {
+  // Leaving a server rebuilds the lobby; check once per run so a release
+  // doesn't re-prompt on every return and the public API isn't hammered.
+  static bool already_checked = false;
+  if (already_checked || !Options::getInstance().autoUpdates()) {
     return;
   }
+  already_checked = true;
   m_manual_update_check = false;
-  m_update_checker->check(is_prerelease_build());
+  m_update_checker->check();
 }
 
 void Lobby::check_for_updates_manually()
@@ -834,7 +843,7 @@ void Lobby::check_for_updates_manually()
     m_options_dialog->setUpdateCheckInProgress(true);
   }
   m_manual_update_check = true;
-  m_update_checker->check(is_prerelease_build());
+  m_update_checker->check();
 }
 
 void Lobby::on_update_check_finished(UpdateChecker::Result result,

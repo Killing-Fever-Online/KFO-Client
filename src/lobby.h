@@ -56,7 +56,6 @@ private:
   QPointer<AOOptionsDialog> m_options_dialog;
   bool m_manual_update_check = false;
 
-  bool is_prerelease_build() const;
   void start_automatic_update_check();
   void check_for_updates_manually();
   void on_update_check_finished(UpdateChecker::Result result,

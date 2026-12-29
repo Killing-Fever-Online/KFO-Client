@@ -17,6 +17,16 @@ struct AppRelease {
   bool prerelease = false;
 };
 
+// Identity of the running build; releases newer than it are offered.
+struct BuildIdentity {
+  QString tag;
+  QString describe;
+  QDateTime commitTime;
+};
+
+// GitHub REST feed listing the published releases of the client repository.
+QUrl updateReleasesUrl();
+
 class UpdateChecker : public QObject {
   Q_OBJECT
 
@@ -27,12 +37,12 @@ public:
     Failed,
   };
 
-  explicit UpdateChecker(QObject *parent = nullptr);
+  UpdateChecker(const QUrl &feedUrl, const BuildIdentity &build,
+                QObject *parent = nullptr);
   ~UpdateChecker() override;
 
   // A new call supersedes any request still in flight.
-  void check(bool includePrereleases);
-  bool isChecking() const { return m_reply != nullptr; }
+  void check();
 
 signals:
   void finished(UpdateChecker::Result result, const AppRelease &release);
@@ -40,7 +50,8 @@ signals:
 private:
   QNetworkAccessManager *m_network;
   QNetworkReply *m_reply = nullptr;
-  bool m_includePrereleases = false;
+  QUrl m_feedUrl;
+  BuildIdentity m_build;
 
   void abortCurrentRequest();
   void handleFinished();
